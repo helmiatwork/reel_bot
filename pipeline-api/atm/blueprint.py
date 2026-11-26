@@ -138,7 +138,6 @@ def build_blueprint_prompt(item: dict, ctx: dict, section: Optional[str] = None)
         "langsung mulai judul dari hook atau manfaatnya.\n",
         block("Analisa referensi", ctx.get("analysis")),
         block("Ide dari referensi", ctx.get("ideas")),
-        block("Efek referensi", ctx.get("effects")),
         block("Lagu/klip audio di pustaka (pilih bgm_song_id dari sini)", ctx.get("songs")),
         block("Pelajaran sebelumnya", ctx.get("learnings")),
         block("Keyword SEO", ctx.get("keywords")),
@@ -190,8 +189,6 @@ def gather_context(cur, item: dict) -> dict:
         ctx["analysis"] = dict(zip(("hook", "structure", "retention", "summary", "detail"), rows[0])) if rows else None
         rows = _rows(cur, "SELECT detail, candidates FROM source_ideas WHERE youtube_url = %s", (url,))
         ctx["ideas"] = dict(zip(("detail", "candidates"), rows[0])) if rows else None
-        rows = _rows(cur, "SELECT effects FROM source_effects WHERE youtube_url = %s", (url,))
-        ctx["effects"] = rows[0][0] if rows else None
         rows = _rows(cur, "SELECT channel FROM sources WHERE youtube_url = %s AND channel IS NOT NULL LIMIT 1", (url,))
         ctx["reference_channel"] = rows[0][0] if rows else None
     rows = _rows(cur, "SELECT id, title, mood, bpm, genre, is_viral FROM songs WHERE kind IN ('song','clip') "
