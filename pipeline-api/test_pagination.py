@@ -174,31 +174,6 @@ def test_songs_returns_pagination_fields():
         assert data["offset"] == 0
 
 
-def test_clip_finds_returns_pagination_fields():
-    """GET /dash/clip-finds should return rows, total, limit, offset."""
-    mock_conn, mock_cur = mock_db_response("clip_finds")
-    call_count = [0]
-    def execute_side_effect(*args, **kwargs):
-        call_count[0] += 1
-        if call_count[0] == 1:
-            # count query
-            mock_cur.fetchone.return_value = (15,)
-        else:
-            # data query
-            mock_cur.fetchall.return_value = [
-                (1, "https://youtube.com/watch?v=test", json.dumps([]), "sonnet", 1.5, "2024-01-01T00:00:00")
-            ]
-
-    mock_cur.execute.side_effect = execute_side_effect
-
-    with patch("main._db_conn", return_value=mock_conn):
-        client = TestClient(app)
-        resp = client.get("/dash/clip-finds?limit=5&offset=0")
-        data = resp.json()
-        assert "rows" in data
-        assert data["total"] == 15
-        assert data["limit"] == 5
-        assert data["offset"] == 0
 
 
 def test_analysis_returns_pagination_fields():

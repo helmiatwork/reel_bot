@@ -9,7 +9,6 @@
   import HowItWorks from './components/HowItWorks.svelte'
   import Sources from './pages/Sources.svelte'
   import Analysis from './pages/Analysis.svelte'
-  import Clipper from './pages/Clipper.svelte'
   import Discover from './pages/Discover.svelte'
   import Creators from './pages/Creators.svelte'
   import Songs from './pages/Songs.svelte'
@@ -43,7 +42,6 @@
       { p: 'creators', ico: I('<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>'), key: 'nav.creators' },
       { p: 'analysis', ico: I('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><circle cx="11.5" cy="14.5" r="2.5"/><path d="M13.3 16.3 15 18"/>'), key: 'nav.analysis' },
       { p: 'decompose', ico: I('<path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/>'), key: 'nav.decompose' },
-      { p: 'clipper', ico: I('<path d="M7 4v16"/><path d="M17 4v16"/><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h4"/><path d="M17 9h4"/><path d="M3 15h4"/><path d="M17 15h4"/>'), key: 'nav.clipper' }
     ]},
     { title_key: 'nav.production', items: [
       { p: 'production', ico: I('<path d="m22 8-6 4 6 4V8z"/><rect x="2" y="6" width="14" height="12" rx="2"/>'), key: 'nav.production' },
@@ -384,7 +382,6 @@
       {:else if current === 'formulas'}<Formulas />
       {:else if current === 'sources'}<Sources />
       {:else if current === 'analysis'}<Analysis />
-      {:else if current === 'clipper'}<Clipper />
       {:else if current === 'discover'}<Discover />
       {:else if current === 'creators'}<Creators />
       {:else if current === 'songs'}<Songs />

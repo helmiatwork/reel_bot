@@ -25,7 +25,6 @@
     "decompose": "Decompose",
     "scrape_accounts": "Scrape Accounts",
     "produce": "Produce",
-    "clipper": "Clipper",
     "prep": "Prep",
     "formulas": "Narration Formulas"
   },
@@ -211,27 +210,6 @@
     "cancel_btn": "Cancel",
     "no_songs": "No songs yet.",
     "loading": "Loading…"
-  },
-  "clipper": {
-    "title": "Clipper",
-    "subtitle": "Find viral moments from transcript — podcast/long video → short-form clips",
-    "url_placeholder": "YouTube URL…",
-    "analyze_btn": "Find clips",
-    "analyzing_btn": "analyzing…",
-    "loading_text": "Analyzing transcript & finding viral moments…",
-    "loading_sub": "Can take 10–60 seconds. Please wait.",
-    "request_failed": "Request failed — check connection / service.",
-    "no_clips_error": "No clips strong enough from this video.",
-    "no_clips_state": "No clips yet. Enter URL above.",
-    "results_count": "{count} results",
-    "video_header": "Video",
-    "clips_header": "Clips",
-    "model_header": "Model",
-    "cost_header": "Cost",
-    "date_header": "Date",
-    "hook_label": "Hook:",
-    "why_label": "Why viral:",
-    "caption_label": "Caption:"
   },
   "discover": {
     "title": "Discover",

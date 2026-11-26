@@ -25,7 +25,6 @@
     "decompose": "Pecah Kompilasi",
     "scrape_accounts": "Scrape Accounts",
     "produce": "Produce",
-    "clipper": "Clipper",
     "prep": "Prep",
     "formulas": "Formula Narasi"
   },
@@ -211,27 +210,6 @@
     "cancel_btn": "Batal",
     "no_songs": "Belum ada song.",
     "loading": "Memuat…"
-  },
-  "clipper": {
-    "title": "Clipper",
-    "subtitle": "Cari momen viral dari transkrip — podcast/video panjang → short-form clips",
-    "url_placeholder": "YouTube URL…",
-    "analyze_btn": "Cari klip",
-    "analyzing_btn": "menganalisa…",
-    "loading_text": "Menganalisa transkrip & nyari momen viral…",
-    "loading_sub": "Bisa 10–60 detik. Sabar ya.",
-    "request_failed": "Request gagal — cek koneksi / service.",
-    "no_clips_error": "Gak ada klip yang cukup kuat dari video ini.",
-    "no_clips_state": "Belum ada klip. Masukin URL di atas.",
-    "results_count": "{count} hasil",
-    "video_header": "Video",
-    "clips_header": "Klip",
-    "model_header": "Model",
-    "cost_header": "Cost",
-    "date_header": "Tanggal",
-    "hook_label": "Hook:",
-    "why_label": "Alasan viral:",
-    "caption_label": "Caption:"
   },
   "discover": {
     "title": "Discover",
