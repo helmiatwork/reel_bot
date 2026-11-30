@@ -55,9 +55,7 @@ Foreground (no launchd): `sh scripts/start-pipeline-api.sh`.
 5. **pipeline-api subprocess paths**: use `sys.executable` + repo paths (`yt-pipeline/yt_pipeline.py`), not `/app/...`. `yt_pipeline.py` uses `OUTPUT_DIR`/`VIDEOS_DIR` env (native default `./data/output`, `./data/videos`).
 6. **macOS TCC**: the repo is under `~/Documents`, so a launchd job may hit "Operation not permitted". If a log in `~/Library/Logs/reelbot/` shows it, grant Full Disk Access to `/bin/sh`, the venv python (`realpath pipeline-api/.venv/bin/python`) and `/opt/homebrew/opt/postgresql@18/bin/postgres`. Fallback: start both by hand (`pg_ctl -D data/pg -w start`, `nohup sh scripts/start-pipeline-api.sh &`).
 
-## 4. Flows
-
-## 5. AI operator prompt (paste into an agent)
+## 4. AI operator prompt (paste into an agent)
 
 ```
 You operate the Reelbot native stack (repo: ~/Documents/repo/helmi/reelbot). It runs

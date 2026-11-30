@@ -43,7 +43,7 @@ EXPECTED = [
      "reason": "Teks pendek dan sederhana, cukup Haiku."},
     {"key": "tagging", "job": "Tag kreator (gender/niche)", "model": "claude-haiku-5-5", "effort": "high",
      "reason": "Klasifikasi singkat dari judul/deskripsi, cukup Haiku."},
-    {"key": "clipper", "job": "Clipper + grup shot Decompose", "model": "claude-sonnet-5-5", "effort": "low",
+    {"key": "clipper", "job": "grup shot Decompose", "model": "claude-sonnet-5-5", "effort": "low",
      "reason": "Perlu memahami transkrip panjang dan urutan shot. Belum diuji per effort."},
     {"key": "seo", "job": "Saran judul/hashtag halaman SEO", "model": "gemini/gemini-3.5-flash-lite", "effort": "-",
      "reason": "Lewat SumoPod (bukan Claude), murah. Butuh SUMOPOD_KEY."},
