@@ -1,80 +1,65 @@
-# Reelbot — Native Setup & Config (AI-readable)
+# Reelbot: native setup
 
-This document lets an AI agent (or a human) understand and operate the Reelbot stack
-**natively** (no Docker), and includes a ready-to-use operator prompt.
+Reelbot is a data store plus an MCP service for short-form video work. One Go binary serves the HTTP API, the dashboard and an MCP server, backed by PostgreSQL. It calls no AI. An agent in a Claude Code session fills the data through MCP, or you do it in the dashboard.
 
-> The Docker path (`docker-compose*.yml`) still exists as a rollback. This doc is the
-> **native** path. Since 2026-11-01 the stack is **two** launchd services: postgres and
-> pipeline-api. The `claude` CLI runs inside pipeline-api (`pipeline-api/claude_runner.py`);
-> there is no bridge, cliproxy, n8n, openclaw or arcreel process.
+What it stores:
 
-## 1. Services (ports + launchd jobs)
+- **Library**: raw video, audio and image files, each with a description an agent can search.
+- **Learning**: notes (title, plain-text summary, rich HTML description) from social media or competitors. A learning can carry a storyboard image from the library.
+- **Content types**: formats such as narrated video, kept as learnings with source `content_type`. A type owns many source videos.
+- **Contents**: one row per source video, with its attributes (source, technical, narration, structure, visual, audio, notes) and a beat-by-beat breakdown down to camera, transition and element positions. A URL that is already stored is rejected.
+- **Actors**: named people or characters with tags and reference images or videos.
+- **Copy**: a plan to remake a stored source video with the story unchanged. Beats, timing and captions stay locked to the source; you set one actor per role and a new background per beat.
 
-Run from the repo root (`~/Documents/repo/helmi/reelbot`). `.env` must exist (secrets seeded).
+## Services
 
-| Service | Port | launchd job (plist in `scripts/launchd/`) | Health |
-|---|---|---|---|
-| postgres | 5432 | `com.reelbot.postgres` (`postgres -D ./data/pg -p 5432`, foreground) | `psql -h localhost -U admin -l` |
-| pipeline-api | 8000 | `com.reelbot.pipeline-api` (`sh scripts/start-pipeline-api.sh`, loads `.env`, serves `analytics-dashboard/` UI at `/`) | `curl localhost:8000/health` |
-| dashboard (dev, optional) | 5180 | `cd dashboard-svelte && npm run dev` (Vite; proxies API → :8000) | open `localhost:5180` |
+| Service | Port | How it runs |
+|---|---|---|
+| postgres | 5432 | launchd `com.reelbot.postgres` (`scripts/launchd/`) |
+| reelbot | 8000 | launchd `com.reelbot.pipeline-api` (runs `./reelbot serve`) |
 
-Optional: `scripts/com.reelbot.atm-tick.plist` calls `POST /atm/cron/tick` every 15 min (Telegram reminders, monitoring).
+If another process holds port 8000 (a Docker container, for example), set `REELBOT_ADDR` to a free port.
 
-Dashboard health widget: `GET localhost:8000/dash/services` → `{live, total, services[]}` (postgres + pipeline-api).
-
-### Install / start / restart (launchctl)
+## Build and run
 
 ```bash
-mkdir -p ~/Library/Logs/reelbot               # plists log here
-pg_ctl -D data/pg -m fast stop                 # stop a hand-started postgres first
-cp scripts/launchd/*.plist ~/Library/LaunchAgents/
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.reelbot.postgres.plist
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.reelbot.pipeline-api.plist
-
-launchctl kickstart -k gui/$(id -u)/com.reelbot.pipeline-api   # restart pipeline-api
-launchctl kickstart -k gui/$(id -u)/com.reelbot.postgres       # restart postgres
-launchctl print gui/$(id -u)/com.reelbot.pipeline-api | head   # status
-launchctl bootout gui/$(id -u)/com.reelbot.pipeline-api        # stop + unload
-tail -f ~/Library/Logs/reelbot/pipeline-api.log ~/Library/Logs/reelbot/postgres.log
+go build -o reelbot .              # embeds analytics-dashboard/ into the binary
+./reelbot serve                    # http://127.0.0.1:8000 (override with REELBOT_ADDR)
+./reelbot mcp                      # MCP server over stdio
 ```
 
-Foreground (no launchd): `sh scripts/start-pipeline-api.sh`.
+After a frontend change, run `cd dashboard-svelte && npm ci && npx vite build`, commit the rebuilt `analytics-dashboard/`, then rebuild the Go binary. The binary embeds the bundle, so the order matters.
 
-## 2. Prerequisites (macOS)
+## Config (`.env` in the repo root, never committed)
 
-- Homebrew packages: `postgresql@18` (must match `data/pg/PG_VERSION`), `node`, `python@3.12`, `uv`, `ffmpeg`.
-- `claude` CLI **logged in** (`claude` → `/login`) — required for every Claude path (Clipper, analysis, ATM). The pipeline-api plist puts `~/.local/bin` and `/opt/homebrew/bin` on PATH; set `CLAUDE_BIN` in `.env` to pin another binary.
-- Per-service deps: `npm ci` (dashboard), `uv sync` (pipeline-api). **pipeline-api venv**: `pip install scenedetect` for video decompose scene-cut detection, `pip install "mcp[cli]"` for the MCP server (Antigravity integration).
+- `DATABASE_URL`: `postgresql://admin:<password>@localhost:5432/content_automation`. Add `?sslmode=disable` if the server has no TLS.
+- `LIBRARY_DIR`: optional, default `./library` (media files, gitignored).
+- `yt-dlp` and `ffprobe` must be on `PATH`: `yt-dlp` for URL import, `ffprobe` for duration.
 
-## 3. Config gotchas
+On start the binary creates its tables: `media_assets`, `learnings`, `actors` and `actor_media`, `contents` and `content_beats`, `copies`, `copy_roles` and `copy_beats`. A v1 `video_assets` table is renamed automatically. Tables from earlier versions are left in place and unused.
 
-1. **All service discovery = `localhost`**, not Docker hostnames.
-2. **`DATABASE_URL`** must be in `.env`: `postgresql://admin:$POSTGRES_PASSWORD@localhost:5432/content_automation` (else postgres shows "down" and DB features no-op).
-3. **SumoPod** (OpenAI-compatible gateway for the Gemini calls: SEO synthesis, audio tagging, Suno audio analysis): `.env` `SUMOPOD_KEY` (required) and `SUMOPOD_URL` (default `https://ai.sumopod.com/v1`). Models: `gemini/gemini-3.5-flash-lite` and `gemini/gemini-3.1-pro-preview` (the 2.5 models are no longer served). SumoPod is live/billable, no sandbox.
-4. **claude runner** (`pipeline-api/claude_runner.py`): runs `claude -p … --model <claude-*-5-5> --output-format json` on the user's Claude subscription, inside the pipeline-api process. Only the 5.5 models are allowed. `CLAUDE_MAX_CONCURRENT` (default 2) caps parallel `claude` runs; extra callers wait for a slot with no time limit (`timeout_s` covers only the `claude` run). The cap is shared across processes (flock'd slot files in `tmp/claude-slots/`), so pipeline-api and every Antigravity MCP process together run at most `CLAUDE_MAX_CONCURRENT`. Set the same value in every process; if they differ, the largest one wins. Frames are read from `ANALYZE_FRAME_DIR` only. Do NOT pass unsupported flags (the CLI version must accept them).
-5. **pipeline-api subprocess paths**: use `sys.executable` + repo paths (`yt-pipeline/yt_pipeline.py`), not `/app/...`. `yt_pipeline.py` uses `OUTPUT_DIR`/`VIDEOS_DIR` env (native default `./data/output`, `./data/videos`).
-6. **macOS TCC**: the repo is under `~/Documents`, so a launchd job may hit "Operation not permitted". If a log in `~/Library/Logs/reelbot/` shows it, grant Full Disk Access to `/bin/sh`, the venv python (`realpath pipeline-api/.venv/bin/python`) and `/opt/homebrew/opt/postgresql@18/bin/postgres`. Fallback: start both by hand (`pg_ctl -D data/pg -w start`, `nohup sh scripts/start-pipeline-api.sh &`).
+Nothing is deleted. Every `DELETE` route and every `archive_*` tool sets `archived_at`; restore with `PATCH {"archived": false}`, and list archived rows with `archived=1`.
 
-## 4. Flows
+## HTTP API (no auth, localhost only)
 
-- **Clipper** (`/clips/find-claude`): fetch transcript (yt_pipeline, native) → `claude -p` Sonnet via `claude_runner` → ranked clips (each has `rank`; one `recommended:true`). Needs a captioned video + `claude` logged in.
+Requests need a loopback `Host`, cross-site writes are blocked, and JSON bodies need `Content-Type: application/json`.
 
-## 5. AI operator prompt (paste into an agent)
+- **Library**: `GET /library?q=&status=&kind=&limit=&offset=` (returns `assets` and `total`), `GET /library/{id}`, `POST /library/upload` (multipart `file`, `title`; video, audio and image extensions only, no svg), `POST /library/import` (`{"url","title","kind"}`), `PATCH /library/{id}`, `DELETE /library/{id}`, `GET /library/{id}/file`.
+- **Learning**: `GET /learnings?source=&q=&limit=&offset=` (`source` is `social_media`, `competitor` or `content_type`), `GET /learnings/{id}`, `POST /learnings` (`source,title,summary,description`), `PATCH /learnings/{id}` (also `storyboard_asset_id`, an image asset; `0` clears), `DELETE /learnings/{id}`. `description` is HTML, sanitized with bluemonday on every write; the dashboard editor is Tiptap.
+- **Actors**: `GET /actors`, `GET /actors/{id}`, `POST /actors`, `PATCH /actors/{id}`, `DELETE /actors/{id}`.
+- **Contents**: `GET /contents?content_type_id=&q=&limit=&offset=` (summaries), `GET /contents/{id}` (all attributes and beats), `POST /contents` (flat JSON: `content_type_id`, `title`, any attribute, optional `beats`), `PATCH /contents/{id}` (only the fields sent; `beats` replaces the list), `DELETE /contents/{id}`. Unknown fields and bad enum values are rejected. `url` and `channel_url` must be http(s).
+- **Copies**: `GET /copies`, `GET /copies/{id}`, `POST /copies` (`content_id` or `url`, optional `title`), `PATCH /copies/{id}` (`status`, `roles` set by role name, `beats` set by position), `DELETE /copies/{id}`.
 
-```
-You operate the Reelbot native stack (repo: ~/Documents/repo/helmi/reelbot). It runs
-WITHOUT Docker as two launchd services: postgres (:5432) and pipeline-api (:8000).
-Read docs/NATIVE_SETUP.md for the service table, launchctl commands, and config gotchas.
+## MCP
 
-Rules:
-- Everything is localhost; never use Docker hostnames (postgres, host.docker.internal).
-- pipeline-api uses its own venv python + repo paths (no /app/...).
-- Claude calls run in-process via pipeline-api/claude_runner.py (`claude -p`, needs the
-  claude CLI logged in). Gemini calls go to SumoPod (SUMOPOD_URL / SUMOPOD_KEY).
-- Before claiming a service is up, verify via `GET localhost:8000/dash/services` or the port.
-- To bring the stack up: bootstrap com.reelbot.postgres then com.reelbot.pipeline-api with
-  launchctl (commands in §1). Then confirm 2/2 live.
-- Secrets live in .env (gitignored) — never commit them.
+Register it in Claude Code with `claude mcp add reelbot -- /Users/ichigo/Documents/repo/helmi/reelbot/reelbot mcp`. Open a new session to see new tools.
 
-When asked to clip a video: POST /clips/find-claude {"youtube_url":"..."}.
-```
+- Assets: `add_asset`, `list_assets`, `get_asset`, `update_asset`, `archive_asset`. An asset needs a description before `status=approved`.
+- Learnings: `add_learning`, `list_learnings`, `get_learning`, `update_learning`, `archive_learning`.
+- Actors: `add_actor`, `list_actors`, `get_actor`, `update_actor`, `archive_actor`.
+- Contents: `add_content`, `list_contents`, `get_content`, `update_content`, `archive_content`. Call `list_contents` first to check that a video is not already stored.
+- Copies: `add_copy`, `list_copies`, `get_copy`, `update_copy`, `archive_copy`.
+
+## macOS TCC
+
+The repo lives under `~/Documents`. If a launchd job logs `Operation not permitted` (for example `global/pg_filenode.map` from postgres), grant Full Disk Access to the binary named in the log (`reelbot`, `/opt/homebrew/opt/postgresql@18/bin/postgres`), then restart the job.
