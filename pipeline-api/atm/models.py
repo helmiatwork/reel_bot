@@ -43,7 +43,7 @@ def list_models():
         {"key": "tagging", "job": "Tag kreator (gender/niche)", "model": "claude-haiku-5-5",
          "effort": _effort("claude-haiku-5-5", ""),
          "reason": "Klasifikasi singkat dari judul/deskripsi, cukup Haiku."},
-        {"key": "clipper", "job": "Clipper + grup shot Decompose", "model": "claude-sonnet-5-5",
+        {"key": "clipper", "job": "grup shot Decompose", "model": "claude-sonnet-5-5",
          "effort": _effort("claude-sonnet-5-5", ""),
          "reason": "Perlu memahami transkrip panjang dan urutan shot. Belum diuji per effort."},
         {"key": "seo", "job": "Saran judul/hashtag halaman SEO", "model": main._SEO_SYNTH_MODEL, "effort": "-",

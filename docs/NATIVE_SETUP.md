@@ -43,7 +43,7 @@ Foreground (no launchd): `sh scripts/start-pipeline-api.sh`.
 ## 2. Prerequisites (macOS)
 
 - Homebrew packages: `postgresql@18` (must match `data/pg/PG_VERSION`), `node`, `python@3.12`, `uv`, `ffmpeg`.
-- `claude` CLI **logged in** (`claude` → `/login`) — required for every Claude path (Clipper, analysis, ATM). The pipeline-api plist puts `~/.local/bin` and `/opt/homebrew/bin` on PATH; set `CLAUDE_BIN` in `.env` to pin another binary.
+- `claude` CLI **logged in** (`claude` → `/login`) — required for every Claude path (analysis, ATM). The pipeline-api plist puts `~/.local/bin` and `/opt/homebrew/bin` on PATH; set `CLAUDE_BIN` in `.env` to pin another binary.
 - Per-service deps: `npm ci` (dashboard), `uv sync` (pipeline-api). **pipeline-api venv**: `pip install scenedetect` for video decompose scene-cut detection, `pip install "mcp[cli]"` for the MCP server (Antigravity integration).
 
 ## 3. Config gotchas
@@ -56,8 +56,6 @@ Foreground (no launchd): `sh scripts/start-pipeline-api.sh`.
 6. **macOS TCC**: the repo is under `~/Documents`, so a launchd job may hit "Operation not permitted". If a log in `~/Library/Logs/reelbot/` shows it, grant Full Disk Access to `/bin/sh`, the venv python (`realpath pipeline-api/.venv/bin/python`) and `/opt/homebrew/opt/postgresql@18/bin/postgres`. Fallback: start both by hand (`pg_ctl -D data/pg -w start`, `nohup sh scripts/start-pipeline-api.sh &`).
 
 ## 4. Flows
-
-- **Clipper** (`/clips/find-claude`): fetch transcript (yt_pipeline, native) → `claude -p` Sonnet via `claude_runner` → ranked clips (each has `rank`; one `recommended:true`). Needs a captioned video + `claude` logged in.
 
 ## 5. AI operator prompt (paste into an agent)
 
@@ -76,5 +74,4 @@ Rules:
   launchctl (commands in §1). Then confirm 2/2 live.
 - Secrets live in .env (gitignored) — never commit them.
 
-When asked to clip a video: POST /clips/find-claude {"youtube_url":"..."}.
 ```
