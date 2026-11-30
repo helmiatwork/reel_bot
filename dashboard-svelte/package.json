@@ -10,10 +10,15 @@
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^5.0.3",
+    "@tailwindcss/vite": "^4.3.5",
+    "daisyui": "^5.8.3",
     "svelte": "^5.19.0",
+    "tailwindcss": "^4.3.5",
     "vite": "^6.0.7"
   },
   "dependencies": {
+    "@tiptap/core": "^3.35.1",
+    "@tiptap/starter-kit": "^3.35.1",
     "chart.js": "^4.4.7",
     "svelte-i18n": "^4.0.1"
   },

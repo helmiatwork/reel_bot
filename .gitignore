@@ -61,3 +61,7 @@ htmlcov/
 # local secrets
 config/master.key
 tmp/
+
+# Go build + library files
+/reelbot
+/library/
