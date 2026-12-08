@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"mime"
@@ -177,6 +178,116 @@ func NewServer(lib *Library, dash fs.FS) http.Handler {
 			return
 		}
 		writeJSON(w, 200, v)
+	})
+	mux.HandleFunc("GET /downloads", func(w http.ResponseWriter, r *http.Request) {
+		js, err := lib.ListDownloads(r.Context())
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"jobs": js})
+	})
+	mux.HandleFunc("POST /downloads", func(w http.ResponseWriter, r *http.Request) {
+		if !requireJSON(w, r) {
+			return
+		}
+		var body struct {
+			URLs []string `json:"urls"`
+			Kind string   `json:"kind"`
+		}
+		if json.NewDecoder(r.Body).Decode(&body) != nil {
+			body.URLs = nil
+		}
+		js, err := lib.EnqueueDownloads(r.Context(), body.URLs, body.Kind)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"jobs": js})
+	})
+	mux.HandleFunc("POST /downloads/retry", func(w http.ResponseWriter, r *http.Request) {
+		if err := lib.RetryFailedDownloads(r.Context()); err != nil {
+			fail(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("DELETE /downloads", func(w http.ResponseWriter, r *http.Request) {
+		if err := lib.ClearFinishedDownloads(r.Context()); err != nil {
+			fail(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST /channels", func(w http.ResponseWriter, r *http.Request) {
+		if !requireJSON(w, r) {
+			return
+		}
+		var body struct {
+			URL   string `json:"url"`
+			Limit int    `json:"limit"`
+			Kind  string `json:"kind"`
+		}
+		if json.NewDecoder(r.Body).Decode(&body) != nil {
+			body.URL = ""
+		}
+		res, err := lib.ImportChannel(r.Context(), strings.TrimSpace(body.URL), body.Limit, body.Kind)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		writeJSON(w, 200, res)
+	})
+	mux.HandleFunc("GET /intel", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		ms, _ := strconv.Atoi(q.Get("min_score"))
+		lim, _ := strconv.Atoi(q.Get("limit"))
+		off, _ := strconv.Atoi(q.Get("offset"))
+		items, total, err := lib.ListIntel(r.Context(), IntelFilter{Query: q.Get("q"), Emotion: q.Get("emotion"), Analyzed: q.Get("analyzed"),
+			Transcript: q.Get("transcript"), MinScore: ms, Limit: lim, Offset: off})
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"items": items, "total": total})
+	})
+	mux.HandleFunc("GET /intel/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := idParam(w, r)
+		if !ok {
+			return
+		}
+		v, err := lib.GetIntel(r.Context(), id)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		writeJSON(w, 200, v)
+	})
+	mux.HandleFunc("POST /intel/{id}/transcribe", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := idParam(w, r)
+		if !ok {
+			return
+		}
+		j, err := lib.EnqueueTranscribe(r.Context(), id)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		writeJSON(w, 200, j)
+	})
+	mux.HandleFunc("GET /library/{id}/transcript", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := idParam(w, r)
+		if !ok {
+			return
+		}
+		body, ct, ext, err := lib.ExportTranscript(r.Context(), id, r.URL.Query().Get("format"))
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", ct)
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="transcript-%d.%s"`, id, ext))
+		io.WriteString(w, body)
 	})
 	mux.HandleFunc("PATCH /library/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id, ok := idParam(w, r)

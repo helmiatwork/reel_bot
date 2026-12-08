@@ -97,6 +97,12 @@ func OpenLibrary(ctx context.Context, dsn, dir string) (*Library, error) {
 	if _, err = pool.Exec(ctx, `ALTER TABLE media_assets ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ`); err != nil {
 		return l, err
 	}
+	if err = initIntel(ctx, l); err != nil {
+		return nil, err
+	}
+	if err = initJobs(ctx, l); err != nil {
+		return nil, err
+	}
 	if err = initLearnings(ctx, l); err != nil {
 		return l, err
 	}
@@ -237,12 +243,19 @@ func (l *Library) AddFile(ctx context.Context, src, title, srcURL string, move b
 	return v, err
 }
 
+func checkURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return bad("url must be http(s)")
+	}
+	return nil
+}
+
 // AddURL downloads a URL (synchronous) and adds it as a pending row. kind video (default) and audio use
 // yt-dlp; kind image fetches a direct image URL.
 func (l *Library) AddURL(ctx context.Context, rawURL, title, kind string) (Asset, error) {
-	u, err := url.Parse(rawURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return Asset{}, bad("url must be http(s)")
+	if err := checkURL(rawURL); err != nil {
+		return Asset{}, err
 	}
 	if kind != "" && kind != "video" && kind != "audio" && kind != "image" {
 		return Asset{}, bad("kind must be video, audio or image")

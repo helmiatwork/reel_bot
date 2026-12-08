@@ -6,7 +6,9 @@
     "from_competitor": "From Competitor",
     "actors": "Actors",
     "content_types": "Content Types",
-    "copy": "Copy"
+    "copy": "Copy",
+    "downloads": "Bulk Download",
+    "emotions": "Emotions"
   },
   "app": {
     "search_placeholder": "Search title, description, tags…",
@@ -159,5 +161,51 @@
     "st_draft": "Draft",
     "st_ready": "Ready",
     "st_produced": "Produced"
+  },
+  "downloads": {
+    "title": "Bulk Download",
+    "sub": "Paste one URL per line. A background worker downloads them into the Library.",
+    "urls": "URLs",
+    "kind": "Type",
+    "video": "Video",
+    "audio": "Audio",
+    "image": "Image",
+    "send": "Send to worker",
+    "retry": "Retry failed",
+    "clear": "Clear finished",
+    "empty": "No jobs yet",
+    "queued": "Queued",
+    "running": "Downloading",
+    "done": "Done",
+    "failed": "Failed",
+    "sent": "jobs sent to the worker",
+    "channel_title": "Import a channel",
+    "channel_sub": "Queues every video of a channel or playlist. Each is downloaded and transcribed in the background.",
+    "channel_url": "Channel URL",
+    "channel_limit": "Newest",
+    "channel_send": "Import channel",
+    "channel_done": "{queued} queued, {skipped} skipped (already have)",
+    "transcript_job": "Transcript",
+    "include_video": "Include video file",
+    "include_video_hint": "Off = voice only (mp3). The voice and its transcript are always kept."
+  },
+  "emotions": {
+    "title": "Emotions",
+    "sub": "Find videos that move people, from the transcript analysis. Ask the agent to analyze: it reads the transcript through MCP and saves the result here.",
+    "emotion": "Emotion",
+    "emotion_ph": "emotion, e.g. awe",
+    "min_score": "Min score",
+    "analysis": "Analysis",
+    "all": "All",
+    "analyzed": "Analyzed",
+    "not_analyzed": "Not analyzed",
+    "moments": "Key moments",
+    "transcript": "Transcript",
+    "t_none": "none",
+    "t_done": "ready",
+    "t_failed": "failed",
+    "transcribe": "Transcribe",
+    "queued": "Transcript queued",
+    "empty": "No videos yet"
   }
 }

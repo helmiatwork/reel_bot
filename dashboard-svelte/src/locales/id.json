@@ -6,7 +6,9 @@
     "from_competitor": "Dari Kompetitor",
     "actors": "Aktor",
     "content_types": "Tipe Konten",
-    "copy": "Copy"
+    "copy": "Copy",
+    "downloads": "Unduh Massal",
+    "emotions": "Emosi"
   },
   "app": {
     "search_placeholder": "Cari judul, deskripsi, tag…",
@@ -159,5 +161,51 @@
     "st_draft": "Draf",
     "st_ready": "Siap",
     "st_produced": "Sudah diproduksi"
+  },
+  "downloads": {
+    "title": "Unduh Massal",
+    "sub": "Tempel satu URL per baris. Worker di background mengunduhnya ke Pustaka.",
+    "urls": "URL",
+    "kind": "Tipe",
+    "video": "Video",
+    "audio": "Audio",
+    "image": "Gambar",
+    "send": "Kirim ke worker",
+    "retry": "Ulangi yang gagal",
+    "clear": "Bersihkan selesai",
+    "empty": "Belum ada job",
+    "queued": "Antre",
+    "running": "Mengunduh",
+    "done": "Selesai",
+    "failed": "Gagal",
+    "sent": "job dikirim ke worker",
+    "channel_title": "Impor channel",
+    "channel_sub": "Antre semua video dari channel atau playlist. Tiap video diunduh dan ditranskrip di background.",
+    "channel_url": "URL channel",
+    "channel_limit": "Terbaru",
+    "channel_send": "Impor channel",
+    "channel_done": "{queued} diantre, {skipped} dilewati (sudah ada)",
+    "transcript_job": "Transkrip",
+    "include_video": "Sertakan file video",
+    "include_video_hint": "Mati = suara saja (mp3). Suara dan transkrip selalu disimpan."
+  },
+  "emotions": {
+    "title": "Emosi",
+    "sub": "Cari video yang menggerakkan emosi, dari analisa transkrip. Minta agen menganalisa: agen membaca transkrip lewat MCP dan menyimpan hasilnya di sini.",
+    "emotion": "Emosi",
+    "emotion_ph": "emosi, mis. awe",
+    "min_score": "Skor min",
+    "analysis": "Analisa",
+    "all": "Semua",
+    "analyzed": "Sudah dianalisa",
+    "not_analyzed": "Belum dianalisa",
+    "moments": "Momen kunci",
+    "transcript": "Transkrip",
+    "t_none": "belum ada",
+    "t_done": "siap",
+    "t_failed": "gagal",
+    "transcribe": "Transkrip",
+    "queued": "Transkrip diantre",
+    "empty": "Belum ada video"
   }
 }

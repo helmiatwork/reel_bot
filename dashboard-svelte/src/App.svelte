@@ -6,8 +6,10 @@
   import Learning from './pages/Learning.svelte'
   import Copies from './pages/Copies.svelte'
   import Actors from './pages/Actors.svelte'
+  import Downloads from './pages/Downloads.svelte'
+  import Emotions from './pages/Emotions.svelte'
 
-  const PAGES = ['library', 'learning-social', 'learning-competitor', 'content-types', 'copy', 'actors']
+  const PAGES = ['library', 'learning-social', 'learning-competitor', 'content-types', 'copy', 'actors', 'downloads', 'emotions']
   const fromHash = () => { const h = location.hash.slice(1); return PAGES.includes(h) ? h : 'library' }
   let current = $state(fromHash())
   const go = (p) => { current = p; location.hash = p }
@@ -78,6 +80,18 @@
           {$_('nav.actors')}
         </a>
       </li>
+      <li>
+        <a class:menu-active={current === 'emotions'} onclick={() => go('emotions')}>
+          <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><path d="M9 9h.01M15 9h.01"/></svg>
+          {$_('nav.emotions')}
+        </a>
+      </li>
+      <li>
+        <a class:menu-active={current === 'downloads'} onclick={() => go('downloads')}>
+          <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg>
+          {$_('nav.downloads')}
+        </a>
+      </li>
     </ul>
     <div class="border-t border-base-300 p-4">
       <div class="join flex justify-center">
@@ -120,6 +134,8 @@
       {:else if current === 'content-types'}<Learning source="content_type" {search} />
       {:else if current === 'copy'}<Copies {search} />
       {:else if current === 'actors'}<Actors {search} />
+      {:else if current === 'downloads'}<Downloads />
+      {:else if current === 'emotions'}<Emotions {search} />
       {:else}<Learning source="competitor" {search} />{/if}
     </div>
   </main>

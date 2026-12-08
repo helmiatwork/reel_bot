@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -73,6 +74,11 @@ func main() {
 		if addr == "" {
 			addr = "127.0.0.1:8000"
 		}
+		workers, _ := strconv.Atoi(os.Getenv("DOWNLOAD_WORKERS"))
+		if workers < 1 {
+			workers = 2
+		}
+		lib.StartDownloadWorkers(ctx, workers)
 		log.Printf("reelbot listening on http://%s (library dir %s)", addr, dir)
 		log.Fatal(http.ListenAndServe(addr, NewServer(lib, dash)))
 	default:

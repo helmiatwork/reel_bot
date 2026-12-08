@@ -129,6 +129,32 @@ type listCopiesOut struct {
 	Total  int              `json:"total"`
 }
 
+type importChannelIn struct {
+	URL   string `json:"url" jsonschema:"channel, playlist or profile URL (YouTube @handle works); every video is queued"`
+	Limit int    `json:"limit,omitempty" jsonschema:"newest N videos, default 50, max 500"`
+	Kind  string `json:"kind,omitempty" jsonschema:"video (default) or audio"`
+}
+type listIntelIn struct {
+	Query      string `json:"query,omitempty" jsonschema:"substring of title, channel, transcript or analysis"`
+	Emotion    string `json:"emotion,omitempty" jsonschema:"only videos whose primary or secondary emotion is this, e.g. awe"`
+	MinScore   int    `json:"min_score,omitempty" jsonschema:"only videos whose primary emotion score is at least this (0-100)"`
+	Analyzed   string `json:"analyzed,omitempty" jsonschema:"no = still to analyze, yes = already analyzed; empty for both"`
+	Transcript string `json:"transcript,omitempty" jsonschema:"none, done or failed; use done with analyzed=no to find work for analysis"`
+	Limit      int    `json:"limit,omitempty"`
+	Offset     int    `json:"offset,omitempty"`
+}
+type listIntelOut struct {
+	Items []Intel `json:"items"`
+	Total int     `json:"total"`
+}
+type saveAnalysisIn struct {
+	ID int64 `json:"id" jsonschema:"asset id"`
+	AnalysisInput
+}
+type listDownloadsOut struct {
+	Jobs []DownloadJob `json:"jobs"`
+}
+
 // RunMCP serves the library CRUD over stdio. The agent drives it on the user's instruction.
 func RunMCP(ctx context.Context, lib *Library) error {
 	s := mcp.NewServer(&mcp.Implementation{Name: "reelbot", Version: "2.0"}, nil)
@@ -170,6 +196,49 @@ func RunMCP(ctx context.Context, lib *Library) error {
 	mcp.AddTool(s, &mcp.Tool{Name: "archive_asset", Description: "Archive an asset: hidden from lists, row and file kept. Restore with update_asset archived=false. List archived ones with list_assets archived=true."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in idIn) (*mcp.CallToolResult, archiveOut, error) {
 			return nil, archiveOut{in.ID}, lib.Archive(ctx, in.ID)
+		})
+
+	mcp.AddTool(s, &mcp.Tool{Name: "import_channel",
+		Description: "Queue every video of a channel or playlist for download and transcript (newest first, default 50). Already-downloaded or queued videos are skipped. Only queues: the running `reelbot serve` process does the work, so check progress with list_downloads."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in importChannelIn) (*mcp.CallToolResult, ChannelImport, error) {
+			v, err := lib.ImportChannel(ctx, in.URL, in.Limit, in.Kind)
+			return nil, v, err
+		})
+
+	mcp.AddTool(s, &mcp.Tool{Name: "list_downloads",
+		Description: "The download and transcript queue, newest first: status queued, running, done or failed (with the error)."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, listDownloadsOut, error) {
+			js, err := lib.ListDownloads(ctx)
+			return nil, listDownloadsOut{js}, err
+		})
+
+	mcp.AddTool(s, &mcp.Tool{Name: "transcribe_asset",
+		Description: "Queue a transcript for a video or audio asset (source captions first, then local speech-to-text). Use it for assets added by hand or whose transcript failed. Needs `reelbot serve` running."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in idIn) (*mcp.CallToolResult, DownloadJob, error) {
+			j, err := lib.EnqueueTranscribe(ctx, in.ID)
+			return nil, j, err
+		})
+
+	mcp.AddTool(s, &mcp.Tool{Name: "list_intel",
+		Description: "Find videos by transcript status and emotion analysis, strongest emotion first. To analyze: list_intel analyzed=no transcript=done, then get_intel for each. To pick material to learn from: list_intel emotion=<name> min_score=70. Lists leave out the transcript."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in listIntelIn) (*mcp.CallToolResult, listIntelOut, error) {
+			vs, total, err := lib.ListIntel(ctx, IntelFilter{Query: in.Query, Emotion: in.Emotion, Analyzed: in.Analyzed, Transcript: in.Transcript,
+				MinScore: in.MinScore, Limit: in.Limit, Offset: in.Offset})
+			return nil, listIntelOut{vs, total}, err
+		})
+
+	mcp.AddTool(s, &mcp.Tool{Name: "get_intel",
+		Description: "One video with its full timed transcript (segments with start/end seconds) and any saved emotion analysis. Read the transcript before calling save_emotion_analysis."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in idIn) (*mcp.CallToolResult, Intel, error) {
+			v, err := lib.GetIntel(ctx, in.ID)
+			return nil, v, err
+		})
+
+	mcp.AddTool(s, &mcp.Tool{Name: "save_emotion_analysis",
+		Description: "Save your emotion analysis of a video, replacing an earlier one. Judge from the transcript: the dominant emotion and how strongly it hits (score 0-100), other emotions, the moments where it peaks (use the segment timestamps), and a short note on why it works. The goal is to learn the structure of what moves viewers and remake it in an original video; never to reuse the competitor's footage."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in saveAnalysisIn) (*mcp.CallToolResult, Intel, error) {
+			v, err := lib.SaveAnalysis(ctx, in.ID, in.AnalysisInput)
+			return nil, v, err
 		})
 
 	mcp.AddTool(s, &mcp.Tool{Name: "add_learning",
