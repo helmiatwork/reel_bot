@@ -92,16 +92,8 @@ func productionRoutes(mux *http.ServeMux, lib *Library) {
 		v, err := lib.EnqueueRender(r.Context(), id, in.Parts...)
 		reply(w, v, err)
 	}))
-	mux.HandleFunc("GET /productions/{id}/video", withID(func(w http.ResponseWriter, r *http.Request, id int64) {
-		p, err := lib.VideoPath(r.Context(), id)
-		if err != nil {
-			fail(w, err)
-			return
-		}
-		w.Header().Set("Content-Type", "video/mp4")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		http.ServeFile(w, r, p)
-	}))
+	mux.HandleFunc("GET /productions/{id}/video", serveMP4(lib.VideoPath))
+	mux.HandleFunc("GET /renders/{id}/video", serveMP4(lib.RenderVideoPath))
 	mux.HandleFunc("GET /renders", func(w http.ResponseWriter, r *http.Request) {
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 		offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
@@ -144,6 +136,20 @@ func optionalJSON(w http.ResponseWriter, r *http.Request, in any) bool {
 	return true
 }
 
+// serveMP4 serves the file find resolves for the id; find confines it to PRODUCTIONS_DIR.
+func serveMP4(find func(context.Context, int64) (string, error)) http.HandlerFunc {
+	return withID(func(w http.ResponseWriter, r *http.Request, id int64) {
+		p, err := find(r.Context(), id)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "video/mp4")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		http.ServeFile(w, r, p)
+	})
+}
+
 // approveIn carries the updated_at of the version the user looked at; a missing one never matches.
 type approveIn struct {
 	UpdatedAt time.Time `json:"updated_at"`
@@ -170,9 +176,14 @@ type updateProductionIn struct {
 	ID int64 `json:"id"`
 	ProductionUpdate
 }
+type enqueueIn struct {
+	ID    int64 `json:"id"`
+	Parts []int `json:"parts,omitempty" jsonschema:"only with part_count above 0: the part numbers to render; empty for all"`
+}
 type listRendersIn struct {
-	Limit  int `json:"limit,omitempty"`
-	Offset int `json:"offset,omitempty"`
+	Status string `json:"status,omitempty" jsonschema:"queued (listed in run order), running, done, failed or cancelled; empty for all, newest first"`
+	Limit  int    `json:"limit,omitempty"`
+	Offset int    `json:"offset,omitempty"`
 }
 type listRendersOut struct {
 	Renders []RenderJob `json:"renders"`
@@ -215,19 +226,33 @@ func productionTools(s *mcp.Server, lib *Library) {
 			v, err := lib.GetProduction(ctx, in.ID)
 			return nil, v, err
 		})
-	mcp.AddTool(s, &mcp.Tool{Name: "update_production", Description: "Update only the fields passed; beats replaces the whole list; archived=true archives. Changing beats, project_dir, voice or style drops an approval (back to draft). Refused while a render is queued or running."},
+	mcp.AddTool(s, &mcp.Tool{Name: "update_production", Description: "Update only the fields passed; beats replaces the whole list; archived=true archives. Changing beats, project_dir, voice, style or part_count drops an approval (back to draft). Refused while a render is queued or running."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in updateProductionIn) (*mcp.CallToolResult, ProductionDetail, error) {
 			v, err := lib.UpdateProduction(ctx, in.ID, in.ProductionUpdate)
 			return nil, v, err
 		})
-	mcp.AddTool(s, &mcp.Tool{Name: "enqueue_render", Description: "Queue the render of a production the user approved. Runs PRODUCTIONS_DIR/<project_dir>/full.sh <name>, which must write <name>.mp4 there. Needs `reelbot serve` running; one render at a time."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in idIn) (*mcp.CallToolResult, RenderJob, error) {
-			v, err := lib.EnqueueRender(ctx, in.ID)
+	mcp.AddTool(s, &mcp.Tool{Name: "enqueue_render", Description: "Queue the render of a production the user approved. part_count 0: runs PRODUCTIONS_DIR/<project_dir>/full.sh <name>, which must write <name>.mp4 there. part_count above 0: runs part.sh <name> <part> per part, then joins all parts with ffmpeg; returns the merge job. Needs `reelbot serve` running; one job at a time."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in enqueueIn) (*mcp.CallToolResult, RenderJob, error) {
+			v, err := lib.EnqueueRender(ctx, in.ID, in.Parts...)
 			return nil, v, err
 		})
-	mcp.AddTool(s, &mcp.Tool{Name: "list_renders", Description: "The render queue, newest first: queued, running, done or failed (with the end of the script output)."},
+	mcp.AddTool(s, &mcp.Tool{Name: "list_renders", Description: "The render queue: every job with its production, kind (full, part, merge), batch and status (errors end with the script output)."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in listRendersIn) (*mcp.CallToolResult, listRendersOut, error) {
-			v, err := lib.ListRenders(ctx, in.Limit, in.Offset)
+			v, err := lib.ListRenders(ctx, in.Limit, in.Offset, in.Status)
 			return nil, listRendersOut{v}, err
 		})
+	for _, t := range []struct {
+		name, about string
+		fn          func(context.Context, int64) (RenderJob, error)
+	}{
+		{"cancel_render", "Cancel a queued or running render job by job id. Cancelling a part also cancels its batch's merge.", lib.CancelRender},
+		{"retry_render", "Queue a failed or cancelled render job again (job id); a part gets a new merge. The production must still be approved.", lib.RetryRender},
+		{"move_render_top", "Run the queued jobs of this job's batch before all other queued jobs.", lib.MoveRenderTop},
+	} {
+		mcp.AddTool(s, &mcp.Tool{Name: t.name, Description: t.about},
+			func(ctx context.Context, _ *mcp.CallToolRequest, in idIn) (*mcp.CallToolResult, RenderJob, error) {
+				v, err := t.fn(ctx, in.ID)
+				return nil, v, err
+			})
+	}
 }

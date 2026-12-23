@@ -269,6 +269,22 @@ func (l *Library) VideoPath(ctx context.Context, id int64) (string, error) {
 	return videoFile(out, "no video for this production")
 }
 
+// RenderVideoPath is the video of a done job. A part's file is shared by its renders, so it is served
+// only for the latest done one.
+func (l *Library) RenderVideoPath(ctx context.Context, id int64) (string, error) {
+	var out string
+	err := l.pool.QueryRow(ctx, `SELECT output_path FROM render_jobs j WHERE id = $1 AND status = 'done'
+		AND (kind <> 'part' OR id = (SELECT max(id) FROM render_jobs
+			WHERE production_id = j.production_id AND kind = 'part' AND part = j.part AND status = 'done'))`, id).Scan(&out)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", &UserError{Msg: "no video for this render job", NotFound: true}
+	}
+	if err != nil {
+		return "", err
+	}
+	return videoFile(out, "no video for this render job")
+}
+
 // videoFile resolves a stored path, only to an .mp4 file inside PRODUCTIONS_DIR.
 func videoFile(path, missing string) (string, error) {
 	root, err := renderRoot()
