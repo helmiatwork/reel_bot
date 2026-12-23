@@ -13,6 +13,7 @@
   let archived = $state(false)
   const KINDS = ['', 'video', 'image', 'audio']
   let url = $state('')
+  let allowLow = $state(false)
   let title = $state('')
   let files = $state(null)
   let busy = $state(false)
@@ -60,7 +61,7 @@
   }
 
   const addUrl = () => run(async () => {
-    await call('/library/import', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url, title, kind }) })
+    await call('/library/import', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url, title, kind, allow_low_res: allowLow }) })
     url = ''; title = ''
   }, $_('library.added'), 'url')
 
@@ -107,6 +108,7 @@
         {@render spin('url')}
         {busyKey === 'url' ? $_('library.adding') : $_('library.add_url')}
       </button>
+      <label class="label cursor-pointer gap-2 text-xs"><input type="checkbox" class="checkbox checkbox-xs" bind:checked={allowLow} />{$_('library.allow_low')}</label>
     </div>
     <div class="flex flex-wrap gap-2">
       <input class="file-input file-input-sm" type="file" accept="video/*,audio/*,image/*" multiple onchange={(e) => (files = [...e.target.files])} />

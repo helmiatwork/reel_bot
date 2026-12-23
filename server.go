@@ -168,11 +168,14 @@ func NewServer(lib *Library, dash fs.FS) http.Handler {
 		if !requireJSON(w, r) {
 			return
 		}
-		var body struct{ URL, Title, Kind string }
+		var body struct {
+			URL, Title, Kind string
+			AllowLowRes      bool `json:"allow_low_res"`
+		}
 		if json.NewDecoder(r.Body).Decode(&body) != nil {
 			body.URL = ""
 		}
-		v, err := lib.AddURL(r.Context(), body.URL, body.Title, body.Kind)
+		v, err := lib.AddURL(r.Context(), body.URL, body.Title, body.Kind, body.AllowLowRes)
 		if err != nil {
 			fail(w, err)
 			return
@@ -192,13 +195,14 @@ func NewServer(lib *Library, dash fs.FS) http.Handler {
 			return
 		}
 		var body struct {
-			URLs []string `json:"urls"`
-			Kind string   `json:"kind"`
+			URLs        []string `json:"urls"`
+			Kind        string   `json:"kind"`
+			AllowLowRes bool     `json:"allow_low_res"`
 		}
 		if json.NewDecoder(r.Body).Decode(&body) != nil {
 			body.URLs = nil
 		}
-		js, err := lib.EnqueueDownloads(r.Context(), body.URLs, body.Kind)
+		js, err := lib.EnqueueDownloads(r.Context(), body.URLs, body.Kind, body.AllowLowRes)
 		if err != nil {
 			fail(w, err)
 			return
@@ -224,14 +228,15 @@ func NewServer(lib *Library, dash fs.FS) http.Handler {
 			return
 		}
 		var body struct {
-			URL   string `json:"url"`
-			Limit int    `json:"limit"`
-			Kind  string `json:"kind"`
+			URL         string `json:"url"`
+			Limit       int    `json:"limit"`
+			Kind        string `json:"kind"`
+			AllowLowRes bool   `json:"allow_low_res"`
 		}
 		if json.NewDecoder(r.Body).Decode(&body) != nil {
 			body.URL = ""
 		}
-		res, err := lib.ImportChannel(r.Context(), strings.TrimSpace(body.URL), body.Limit, body.Kind)
+		res, err := lib.ImportChannel(r.Context(), strings.TrimSpace(body.URL), body.Limit, body.Kind, body.AllowLowRes)
 		if err != nil {
 			fail(w, err)
 			return
@@ -548,6 +553,55 @@ func NewServer(lib *Library, dash fs.FS) http.Handler {
 	mux.HandleFunc("DELETE /learnings/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if id, ok := idParam(w, r); ok {
 			if err := lib.ArchiveLearning(r.Context(), id); err != nil {
+				fail(w, err)
+			} else {
+				writeJSON(w, 200, map[string]int64{"archived": id})
+			}
+		}
+	})
+	mux.HandleFunc("GET /learning-contents", func(w http.ResponseWriter, r *http.Request) {
+		qs := r.URL.Query()
+		limit, _ := strconv.Atoi(qs.Get("limit"))
+		offset, _ := strconv.Atoi(qs.Get("offset"))
+		items, total, err := lib.ListLearningContents(r.Context(), qs.Get("q"), qs.Get("archived") == "1", limit, offset)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"learning_contents": items, "total": total})
+	})
+	mux.HandleFunc("GET /learning-contents/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if id, ok := idParam(w, r); ok {
+			if v, err := lib.GetLearningContent(r.Context(), id); err != nil {
+				fail(w, err)
+			} else {
+				writeJSON(w, 200, v)
+			}
+		}
+	})
+	mux.HandleFunc("POST /learning-contents", func(w http.ResponseWriter, r *http.Request) {
+		if !requireJSON(w, r) {
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
+		var in struct {
+			URL, Title, Channel, Summary, Notes, Transcript string
+			Tags                                            []string
+		}
+		if json.NewDecoder(r.Body).Decode(&in) != nil {
+			fail(w, bad("invalid JSON body"))
+			return
+		}
+		v, err := lib.AddLearningContent(r.Context(), in.URL, in.Title, in.Channel, in.Summary, in.Notes, in.Tags, in.Transcript)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		writeJSON(w, 200, v)
+	})
+	mux.HandleFunc("DELETE /learning-contents/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if id, ok := idParam(w, r); ok {
+			if err := lib.ArchiveLearningContent(r.Context(), id); err != nil {
 				fail(w, err)
 			} else {
 				writeJSON(w, 200, map[string]int64{"archived": id})

@@ -22,6 +22,7 @@
     "sub": "Bahan mentah pilihan (video, gambar, audio), dicari lewat deskripsi",
     "url_ph": "URL (video/audio lewat yt-dlp, gambar: link langsung)",
     "add_url": "Tambah dari URL",
+    "allow_low": "Izinkan di bawah 720p",
     "adding": "Memproses…",
     "upload": "Upload",
     "title_ph": "Judul (opsional)",

@@ -7,10 +7,11 @@ import (
 )
 
 type addIn struct {
-	URL      string `json:"url,omitempty" jsonschema:"video URL, downloaded with yt-dlp (can take minutes)"`
-	FilePath string `json:"file_path,omitempty" jsonschema:"absolute local file path, copied into library/"`
-	Title    string `json:"title,omitempty"`
-	Kind     string `json:"kind,omitempty" jsonschema:"for url only: video (default), audio or image"`
+	URL         string `json:"url,omitempty" jsonschema:"video URL, downloaded with yt-dlp (can take minutes)"`
+	FilePath    string `json:"file_path,omitempty" jsonschema:"absolute local file path, copied into library/"`
+	Title       string `json:"title,omitempty"`
+	Kind        string `json:"kind,omitempty" jsonschema:"for url only: video (default), audio or image"`
+	AllowLowRes bool   `json:"allow_low_res,omitempty" jsonschema:"for url only: import a video below 720p (short side). Default false: a lower-resolution video is rejected"`
 }
 type listIn struct {
 	Query    string `json:"query,omitempty" jsonschema:"words in title, description or tags; substring match too"`
@@ -63,6 +64,26 @@ type updateLearningIn struct {
 type listLearningsOut struct {
 	Learnings []Learning `json:"learnings"`
 	Total     int        `json:"total"`
+}
+
+type addLearningContentIn struct {
+	URL        string   `json:"url" jsonschema:"http(s) link to the source, e.g. a YouTube video"`
+	Title      string   `json:"title,omitempty" jsonschema:"empty: read from the link with yt-dlp"`
+	Channel    string   `json:"channel,omitempty" jsonschema:"empty: read from the link with yt-dlp"`
+	Summary    string   `json:"summary,omitempty" jsonschema:"plain text, max 1000 chars"`
+	Notes      string   `json:"notes,omitempty" jsonschema:"study notes, plain text"`
+	Tags       []string `json:"tags,omitempty"`
+	Transcript string   `json:"transcript,omitempty" jsonschema:"empty: taken from the video captions when they exist"`
+}
+type listLearningContentsIn struct {
+	Query    string `json:"query,omitempty" jsonschema:"substring of title, channel, summary, notes, tags or transcript"`
+	Archived bool   `json:"archived,omitempty"`
+	Limit    int    `json:"limit,omitempty"`
+	Offset   int    `json:"offset,omitempty"`
+}
+type listLearningContentsOut struct {
+	LearningContents []LearningContent `json:"learning_contents"`
+	Total            int               `json:"total"`
 }
 
 type addActorIn struct {
@@ -130,9 +151,10 @@ type listCopiesOut struct {
 }
 
 type importChannelIn struct {
-	URL   string `json:"url" jsonschema:"channel, playlist or profile URL (YouTube @handle works); every video is queued"`
-	Limit int    `json:"limit,omitempty" jsonschema:"newest N videos, default 50, max 500"`
-	Kind  string `json:"kind,omitempty" jsonschema:"video (default) or audio"`
+	URL         string `json:"url" jsonschema:"channel, playlist or profile URL (YouTube @handle works); every video is queued"`
+	Limit       int    `json:"limit,omitempty" jsonschema:"newest N videos, default 50, max 500; -1 = every video of the channel"`
+	Kind        string `json:"kind,omitempty" jsonschema:"video (default) or audio"`
+	AllowLowRes bool   `json:"allow_low_res,omitempty" jsonschema:"queue videos even if below 720p (short side). Default false: low-resolution videos fail the job"`
 }
 type listIntelIn struct {
 	Query      string `json:"query,omitempty" jsonschema:"substring of title, channel, transcript or analysis"`
@@ -166,7 +188,7 @@ func RunMCP(ctx context.Context, lib *Library) error {
 				return nil, Asset{}, bad("give exactly one of url or file_path")
 			}
 			if in.URL != "" {
-				v, err := lib.AddURL(ctx, in.URL, in.Title, in.Kind)
+				v, err := lib.AddURL(ctx, in.URL, in.Title, in.Kind, in.AllowLowRes)
 				return nil, v, err
 			}
 			v, err := lib.AddFile(ctx, in.FilePath, in.Title, "", false)
@@ -199,9 +221,9 @@ func RunMCP(ctx context.Context, lib *Library) error {
 		})
 
 	mcp.AddTool(s, &mcp.Tool{Name: "import_channel",
-		Description: "Queue every video of a channel or playlist for download and transcript (newest first, default 50). Already-downloaded or queued videos are skipped. Only queues: the running `reelbot serve` process does the work, so check progress with list_downloads."},
+		Description: "Queue every video of a channel or playlist for download and transcript (newest first, default 50; limit -1 = the full channel). Already-downloaded or queued videos are skipped. Only queues: the running `reelbot serve` process does the work, so check progress with list_downloads."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in importChannelIn) (*mcp.CallToolResult, ChannelImport, error) {
-			v, err := lib.ImportChannel(ctx, in.URL, in.Limit, in.Kind)
+			v, err := lib.ImportChannel(ctx, in.URL, in.Limit, in.Kind, in.AllowLowRes)
 			return nil, v, err
 		})
 
@@ -264,6 +286,30 @@ func RunMCP(ctx context.Context, lib *Library) error {
 		func(ctx context.Context, _ *mcp.CallToolRequest, in updateLearningIn) (*mcp.CallToolResult, Learning, error) {
 			v, err := lib.UpdateLearning(ctx, in.ID, LearningUpdate{in.Title, in.Summary, in.Description, in.Archived, in.StoryboardAssetID})
 			return nil, v, err
+		})
+
+	mcp.AddTool(s, &mcp.Tool{Name: "add_learning_content",
+		Description: "Store study material (a video link with its transcript and notes) for the user to learn from. Title, channel and transcript are filled from the link when left empty. A url already stored is rejected."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in addLearningContentIn) (*mcp.CallToolResult, LearningContent, error) {
+			v, err := lib.AddLearningContent(ctx, in.URL, in.Title, in.Channel, in.Summary, in.Notes, in.Tags, in.Transcript)
+			return nil, v, err
+		})
+
+	mcp.AddTool(s, &mcp.Tool{Name: "list_learning_contents", Description: "List or search study material, newest first. The transcript is left out; use get_learning_content."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in listLearningContentsIn) (*mcp.CallToolResult, listLearningContentsOut, error) {
+			vs, total, err := lib.ListLearningContents(ctx, in.Query, in.Archived, in.Limit, in.Offset)
+			return nil, listLearningContentsOut{vs, total}, err
+		})
+
+	mcp.AddTool(s, &mcp.Tool{Name: "get_learning_content", Description: "One piece of study material by id, with its transcript."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in idIn) (*mcp.CallToolResult, LearningContent, error) {
+			v, err := lib.GetLearningContent(ctx, in.ID)
+			return nil, v, err
+		})
+
+	mcp.AddTool(s, &mcp.Tool{Name: "archive_learning_content", Description: "Archive study material: hidden from lists, row kept."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in idIn) (*mcp.CallToolResult, archiveOut, error) {
+			return nil, archiveOut{in.ID}, lib.ArchiveLearningContent(ctx, in.ID)
 		})
 
 	mcp.AddTool(s, &mcp.Tool{Name: "archive_learning", Description: "Archive a learning: hidden from lists, row kept. Restore with update_learning archived=false."},

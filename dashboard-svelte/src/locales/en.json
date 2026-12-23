@@ -22,6 +22,7 @@
     "sub": "Curated raw material (video, image, audio), searchable by description",
     "url_ph": "URL (video/audio via yt-dlp, image: direct link)",
     "add_url": "Add from URL",
+    "allow_low": "Allow below 720p",
     "adding": "Working…",
     "upload": "Upload",
     "title_ph": "Title (optional)",

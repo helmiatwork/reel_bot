@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"net/url"
+	"os"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -24,9 +25,11 @@ type DownloadJob struct {
 	Error     string    `json:"error"`
 	AssetID   *int64    `json:"asset_id"`
 	CreatedAt time.Time `json:"created_at"`
+	// AllowLowRes lets a video below 720p through (the default rejects it).
+	AllowLowRes bool `json:"allow_low_res"`
 }
 
-const jobCols = "id, job_type, url, kind, title, channel, status, error, asset_id, created_at"
+const jobCols = "id, job_type, url, kind, title, channel, status, error, asset_id, created_at, allow_low_res"
 
 func initJobs(ctx context.Context, l *Library) error {
 	_, err := l.pool.Exec(ctx, `CREATE TABLE IF NOT EXISTS download_jobs (
@@ -44,14 +47,15 @@ func initJobs(ctx context.Context, l *Library) error {
 	}
 	_, err = l.pool.Exec(ctx, `ALTER TABLE download_jobs
 		ADD COLUMN IF NOT EXISTS job_type TEXT NOT NULL DEFAULT 'download',
-		ADD COLUMN IF NOT EXISTS channel TEXT NOT NULL DEFAULT ''`)
+		ADD COLUMN IF NOT EXISTS channel TEXT NOT NULL DEFAULT '',
+		ADD COLUMN IF NOT EXISTS allow_low_res BOOLEAN NOT NULL DEFAULT false`)
 	return err
 }
 
 type jobItem struct{ URL, Title, Channel string }
 
 // enqueue inserts download jobs, skipping URLs already in the library or already queued/running.
-func (l *Library) enqueue(ctx context.Context, items []jobItem, kind string) ([]DownloadJob, error) {
+func (l *Library) enqueue(ctx context.Context, items []jobItem, kind string, allowLowRes bool) ([]DownloadJob, error) {
 	seen := map[string]bool{}
 	var us, ts, cs []string
 	for _, it := range items {
@@ -60,11 +64,11 @@ func (l *Library) enqueue(ctx context.Context, items []jobItem, kind string) ([]
 			us, ts, cs = append(us, it.URL), append(ts, it.Title), append(cs, it.Channel)
 		}
 	}
-	rows, err := l.pool.Query(ctx, `INSERT INTO download_jobs (url, kind, title, channel)
-		SELECT x.u, $4, x.t, x.c FROM unnest($1::text[], $2::text[], $3::text[]) AS x(u, t, c)
+	rows, err := l.pool.Query(ctx, `INSERT INTO download_jobs (url, kind, title, channel, allow_low_res)
+		SELECT x.u, $4, x.t, x.c, $5 FROM unnest($1::text[], $2::text[], $3::text[]) AS x(u, t, c)
 		WHERE NOT EXISTS (SELECT 1 FROM media_assets m WHERE m.url = x.u)
 		  AND NOT EXISTS (SELECT 1 FROM download_jobs j WHERE j.url = x.u AND j.status IN ('queued','running'))
-		RETURNING `+jobCols, us, ts, cs, kind)
+		RETURNING `+jobCols, us, ts, cs, kind, allowLowRes)
 	if err != nil {
 		return nil, err
 	}
@@ -73,7 +77,7 @@ func (l *Library) enqueue(ctx context.Context, items []jobItem, kind string) ([]
 }
 
 // EnqueueDownloads validates and queues every URL; blank lines are skipped. Max 200 per call.
-func (l *Library) EnqueueDownloads(ctx context.Context, urls []string, kind string) ([]DownloadJob, error) {
+func (l *Library) EnqueueDownloads(ctx context.Context, urls []string, kind string, allowLowRes bool) ([]DownloadJob, error) {
 	if kind == "" {
 		kind = "video"
 	}
@@ -94,7 +98,7 @@ func (l *Library) EnqueueDownloads(ctx context.Context, urls []string, kind stri
 			return nil, bad("%s: %v", it.URL, err)
 		}
 	}
-	return l.enqueue(ctx, items, kind)
+	return l.enqueue(ctx, items, kind, allowLowRes)
 }
 
 // ChannelImport reports what a channel import queued.
@@ -109,7 +113,7 @@ var ytChannelPath = regexp.MustCompile(`^/(@[^/]+|channel/[^/]+|c/[^/]+|user/[^/
 
 // ImportChannel lists a channel or playlist with yt-dlp (no download) and queues each video.
 // A bare YouTube channel URL gets /videos appended so it lists uploads, not the channel tabs.
-func (l *Library) ImportChannel(ctx context.Context, raw string, limit int, kind string) (ChannelImport, error) {
+func (l *Library) ImportChannel(ctx context.Context, raw string, limit int, kind string, allowLowRes bool) (ChannelImport, error) {
 	if err := checkURL(raw); err != nil {
 		return ChannelImport{}, err
 	}
@@ -119,7 +123,8 @@ func (l *Library) ImportChannel(ctx context.Context, raw string, limit int, kind
 	if kind != "video" && kind != "audio" {
 		return ChannelImport{}, bad("kind must be video or audio")
 	}
-	if limit < 1 {
+	all := limit < 0 // limit -1 = every video of the channel, no cap
+	if limit == 0 {
 		limit = 50
 	}
 	if limit > 500 {
@@ -129,10 +134,14 @@ func (l *Library) ImportChannel(ctx context.Context, raw string, limit int, kind
 		u.Path = strings.TrimSuffix(u.Path, "/") + "/videos"
 		raw = u.String()
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "yt-dlp", "--flat-playlist", "--no-warnings", "--playlist-end", strconv.Itoa(limit),
-		"--print", "%(url)s\t%(title)s\t%(playlist_uploader,playlist_title)s", "--", raw).Output()
+	args := []string{"--flat-playlist", "--no-warnings"}
+	if !all {
+		args = append(args, "--playlist-end", strconv.Itoa(limit))
+	}
+	args = append(args, "--print", "%(url)s\t%(title)s\t%(playlist_uploader,playlist_title)s", "--", raw)
+	out, err := exec.CommandContext(ctx, "yt-dlp", args...).Output()
 	if err != nil {
 		return ChannelImport{}, bad("yt-dlp could not list this url: %v", err)
 	}
@@ -148,7 +157,7 @@ func (l *Library) ImportChannel(ctx context.Context, raw string, limit int, kind
 	if len(items) == 0 {
 		return ChannelImport{}, bad("no videos found at this url")
 	}
-	jobs, err := l.enqueue(ctx, items, kind)
+	jobs, err := l.enqueue(ctx, items, kind, allowLowRes)
 	if err != nil {
 		return ChannelImport{}, err
 	}
@@ -220,7 +229,7 @@ func scanJobs(rows rowScanner) ([]DownloadJob, error) {
 	out := []DownloadJob{}
 	for rows.Next() {
 		var j DownloadJob
-		if err := rows.Scan(&j.ID, &j.JobType, &j.URL, &j.Kind, &j.Title, &j.Channel, &j.Status, &j.Error, &j.AssetID, &j.CreatedAt); err != nil {
+		if err := rows.Scan(&j.ID, &j.JobType, &j.URL, &j.Kind, &j.Title, &j.Channel, &j.Status, &j.Error, &j.AssetID, &j.CreatedAt, &j.AllowLowRes); err != nil {
 			return nil, err
 		}
 		out = append(out, j)
@@ -245,7 +254,7 @@ func (l *Library) downloadWorker(ctx context.Context) {
 		var j DownloadJob
 		err := l.pool.QueryRow(ctx, `UPDATE download_jobs SET status = 'running' WHERE id = (
 			SELECT id FROM download_jobs WHERE status = 'queued' ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1
-		) RETURNING id, job_type, url, kind, title, channel, asset_id`).Scan(&j.ID, &j.JobType, &j.URL, &j.Kind, &j.Title, &j.Channel, &j.AssetID)
+		) RETURNING id, job_type, url, kind, title, channel, asset_id, allow_low_res`).Scan(&j.ID, &j.JobType, &j.URL, &j.Kind, &j.Title, &j.Channel, &j.AssetID, &j.AllowLowRes)
 		if err != nil { // no row (idle) or a db error: wait and poll again
 			select {
 			case <-ctx.Done():
@@ -255,6 +264,13 @@ func (l *Library) downloadWorker(ctx context.Context) {
 		}
 		assetID, err := l.runJob(ctx, j)
 		l.finishJob(ctx, j.ID, assetID, err)
+		// DOWNLOAD_DELAY_SEC: pause after each job so a source does not see a burst (0 = none).
+		if sec, _ := strconv.Atoi(os.Getenv("DOWNLOAD_DELAY_SEC")); sec > 0 {
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Duration(sec) * time.Second):
+			}
+		}
 	}
 }
 
@@ -263,7 +279,7 @@ func (l *Library) runJob(ctx context.Context, j DownloadJob) (int64, error) {
 	if j.JobType == "transcribe" && j.AssetID != nil {
 		return *j.AssetID, l.Transcribe(ctx, *j.AssetID)
 	}
-	a, err := l.AddURL(ctx, j.URL, j.Title, j.Kind)
+	a, err := l.AddURL(ctx, j.URL, j.Title, j.Kind, j.AllowLowRes)
 	if err != nil {
 		return 0, err
 	}

@@ -106,6 +106,9 @@ func OpenLibrary(ctx context.Context, dsn, dir string) (*Library, error) {
 	if err = initLearnings(ctx, l); err != nil {
 		return l, err
 	}
+	if err = initLearningContents(ctx, l); err != nil {
+		return nil, err
+	}
 	if err = initContents(ctx, l); err != nil {
 		return nil, err
 	}
@@ -202,6 +205,11 @@ func place(src, dest string, move bool) error {
 	return nil
 }
 
+// relPath is the library-relative file path: one folder per kind (video/, audio/, image/).
+func relPath(kind, sum, src string) string {
+	return filepath.Join(kind, sum[:10]+"_"+safeName(src))
+}
+
 // AddFile copies (or moves) a local video into the library as a pending row.
 func (l *Library) AddFile(ctx context.Context, src, title, srcURL string, move bool) (Asset, error) {
 	if st, err := os.Stat(src); err != nil || st.IsDir() {
@@ -219,11 +227,11 @@ func (l *Library) AddFile(ctx context.Context, src, title, srcURL string, move b
 	if err := l.pool.QueryRow(ctx, "SELECT id FROM media_assets WHERE sha256 = $1", sum).Scan(&dupID); err == nil {
 		return Asset{}, bad("duplicate of video %d", dupID)
 	}
-	if err := os.MkdirAll(l.dir, 0o755); err != nil {
+	rel := relPath(kind, sum, src)
+	dest := filepath.Join(l.dir, rel)
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return Asset{}, err
 	}
-	rel := sum[:10] + "_" + safeName(src)
-	dest := filepath.Join(l.dir, rel)
 	if err := place(src, dest, move); err != nil {
 		return Asset{}, err
 	}
@@ -253,7 +261,7 @@ func checkURL(raw string) error {
 
 // AddURL downloads a URL (synchronous) and adds it as a pending row. kind video (default) and audio use
 // yt-dlp; kind image fetches a direct image URL.
-func (l *Library) AddURL(ctx context.Context, rawURL, title, kind string) (Asset, error) {
+func (l *Library) AddURL(ctx context.Context, rawURL, title, kind string, allowLowRes bool) (Asset, error) {
 	if err := checkURL(rawURL); err != nil {
 		return Asset{}, err
 	}
@@ -281,7 +289,31 @@ func (l *Library) AddURL(ctx context.Context, rawURL, title, kind string) (Asset
 		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 		return Asset{}, bad("yt-dlp failed: %s", lines[len(lines)-1])
 	}
+	// Downloaded video must be at least minVideoSide on its short side unless the caller overrides.
+	if kind != "audio" && !allowLowRes {
+		if side := minSide(files[0]); side > 0 && side < minVideoSide {
+			return Asset{}, bad("video is %dp, below the %dp minimum; set allow_low_res to import it anyway", side, minVideoSide)
+		}
+	}
 	return l.AddFile(ctx, files[0], title, rawURL, true)
+}
+
+// minVideoSide is the smallest accepted short side (720p) for a downloaded video.
+const minVideoSide = 720
+
+// minSide returns the short side of the first video stream in pixels, or 0 when it cannot be read.
+func minSide(p string) int {
+	out, err := exec.Command("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", p).Output()
+	if err != nil {
+		return 0
+	}
+	wh := strings.Split(strings.TrimSpace(string(out)), ",")
+	if len(wh) != 2 {
+		return 0
+	}
+	w, _ := strconv.Atoi(wh[0])
+	h, _ := strconv.Atoi(wh[1])
+	return min(w, h)
 }
 
 // List returns one page plus the total number of matches.
@@ -397,7 +429,8 @@ func (l *Library) FilePath(ctx context.Context, id int64) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if v.Path != filepath.Base(v.Path) {
+	// Rows from before the per-kind folders hold a bare file name; new ones hold kind/name.
+	if !filepath.IsLocal(v.Path) {
 		return "", bad("path escapes the library folder")
 	}
 	return filepath.Join(l.dir, v.Path), nil
