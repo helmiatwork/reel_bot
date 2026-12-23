@@ -148,6 +148,10 @@ func TestCancelRacesFinish(t *testing.T) {
 	startWorker(t, l)
 	eventually(t, "the video", func() bool { _, err := os.Stat(filepath.Join(dir, "wrote")); return err == nil })
 	post(t, l, 200, renderURL(jobs(t, l, id)[0], "cancel"))
+	// the merge is cancelled with the request, not when the part has died
+	if s := labels(jobs(t, l, id)); s != "part 1:running, merge:cancelled" {
+		t.Fatal(s)
+	}
 	release(dir, "go")
 	got := settled(t, l, id)
 	if labels(got) != "part 1:cancelled, merge:cancelled" || readFile(filepath.Join(dir, "parts", "01.mp4")) != "old" || got[0].OutputPath != "" {
@@ -177,7 +181,7 @@ func TestCancelRequestedSurvivesRestart(t *testing.T) {
 	if s := labels(settled(t, l, id)); s != "part 1:cancelled, part 2:done, merge:cancelled" {
 		t.Fatal(s)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "ran1")); err == nil {
+	if _, err := os.Stat(filepath.Join(dir, "ran1")); err == nil || jobs(t, l, id)[0].StartedAt != nil {
 		t.Fatal("cancelled job ran again")
 	}
 }
@@ -293,5 +297,47 @@ func TestRenderRoutesGuarded(t *testing.T) {
 				t.Error(path, k, w.Code)
 			}
 		}
+	}
+}
+
+// Rules 5 and 8: ffmpeg runs under the same rules as a script. A fake one on RENDER_PATH shows them.
+func TestMergeRunsLikeAScript(t *testing.T) {
+	needFFmpeg(t)
+	l := testLib(t)
+	fastWorker(t)
+	t.Setenv("DATABASE_URL", "postgres://secret")
+	bin := t.TempDir()
+	os.WriteFile(filepath.Join(bin, "ffmpeg"), []byte(`#!/bin/sh
+/usr/bin/env > env.txt
+( : >&3 ) 2>/dev/null && touch lockfd
+sleep 60 & echo $! > child.pid
+wait`+"\n"), 0o755)
+	root := productionsRoot(t)
+	realFFmpeg := lookTool("ffmpeg")
+	dir := partProject(t, root, "a", "PATH="+filepath.Dir(realFFmpeg)+":$PATH\n"+clip)
+	t.Setenv("RENDER_PATH", bin)
+	id := approvedParts(t, l, "a", 1)
+	enqueue(t, l, id)
+	startWorker(t, l)
+	pid := readPID(t, filepath.Join(dir, "child.pid"))
+	if env := readFile(filepath.Join(dir, "env.txt")); strings.Contains(env, "secret") || !strings.Contains(env, "HF_HUB_OFFLINE=1") {
+		t.Fatal("env not scrubbed: ", env)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "lockfd")); err != nil {
+		t.Fatal("ffmpeg does not hold the render lock")
+	}
+	post(t, l, 200, renderURL(jobs(t, l, id)[1], "cancel"))
+	eventually(t, "ffmpeg's group to die", dead(pid))
+	if s := labels(settled(t, l, id)); s != "part 1:done, merge:cancelled" {
+		t.Fatal(s)
+	}
+	if s := status(t, l, id).Status; s != "approved" {
+		t.Fatal(s)
+	}
+	renderTimeout = 2 * time.Second
+	enqueue(t, l, id)
+	got := settled(t, l, id)
+	if m := got[len(got)-1]; m.Status != "failed" || !strings.Contains(m.Error, "timed out") {
+		t.Fatal(m.Status, m.Error)
 	}
 }

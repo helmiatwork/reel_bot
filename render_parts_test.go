@@ -262,6 +262,14 @@ func TestMergeNeedsEveryPart(t *testing.T) {
 	if m := merged(); m.Status != "failed" || !strings.Contains(m.Error, "part 2") {
 		t.Fatal(m.Status, m.Error)
 	}
+	// a part that is a link out of PRODUCTIONS_DIR is not read
+	outside := filepath.Join(t.TempDir(), "01.mp4")
+	os.Rename(filepath.Join(dir, "parts", "01.mp4"), outside)
+	os.Symlink(outside, filepath.Join(dir, "parts", "01.mp4"))
+	enqueue(t, l, id, 2)
+	if m := merged(); m.Status != "failed" || !strings.Contains(m.Error, "part 1") {
+		t.Fatal(m.Status, m.Error)
+	}
 }
 
 // Rule 5: -c copy needs matching streams.
@@ -397,6 +405,14 @@ func TestRenderingUntilBatchEnds(t *testing.T) {
 	id := approvedParts(t, l, "a", 2)
 	enqueue(t, l, id)
 	startWorker(t, l)
+	// cancelling a queued job of a started batch leaves it rendering
+	eventually(t, "part 1 to start", func() bool { return strings.Contains(labels(jobs(t, l, id)), "part 1:running") })
+	if _, err := l.CancelRender(context.Background(), jobs(t, l, id)[2].ID); err != nil {
+		t.Fatal(err)
+	}
+	if s := status(t, l, id).Status; s != "rendering" {
+		t.Fatal("after cancelling the merge, with work left: ", s)
+	}
 	os.WriteFile(filepath.Join(dir, "go1"), nil, 0o644)
 	eventually(t, "part 2 to start", func() bool { return strings.Contains(labels(jobs(t, l, id)), "part 2:running") })
 	if s := status(t, l, id).Status; s != "rendering" {

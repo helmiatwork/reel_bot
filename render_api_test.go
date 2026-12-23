@@ -107,6 +107,11 @@ func TestRenderVideo(t *testing.T) {
 	if w := get(current.ID); w.Code != 404 {
 		t.Fatal("served out of PRODUCTIONS_DIR: ", w.Code)
 	}
+	l.pool.Exec(ctx, "UPDATE render_jobs SET status = 'running' WHERE id = $1", fj.ID)
+	if get(fj.ID).Code != 404 {
+		t.Fatal("served a job that is not done")
+	}
+	l.pool.Exec(ctx, "UPDATE render_jobs SET status = 'done' WHERE id = $1", fj.ID)
 	l.pool.Exec(ctx, "UPDATE render_jobs SET output_path = $2 WHERE id = $1", fj.ID, filepath.Join(full, "full.sh"))
 	if get(fj.ID).Code != 404 || get(999).Code != 404 {
 		t.Fatal("served a non-mp4 or a missing job")
