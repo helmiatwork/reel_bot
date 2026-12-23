@@ -115,7 +115,10 @@ func OpenLibrary(ctx context.Context, dsn, dir string) (*Library, error) {
 	if err = initActors(ctx, l); err != nil {
 		return nil, err
 	}
-	return l, initCopies(ctx, l)
+	if err = initCopies(ctx, l); err != nil {
+		return nil, err
+	}
+	return l, initProductions(ctx, l)
 }
 
 func scan(row pgx.Row) (Asset, error) {

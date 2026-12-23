@@ -5,11 +5,12 @@
   import Library from './pages/Library.svelte'
   import Learning from './pages/Learning.svelte'
   import Copies from './pages/Copies.svelte'
+  import Productions from './pages/Productions.svelte'
   import Actors from './pages/Actors.svelte'
   import Downloads from './pages/Downloads.svelte'
   import Emotions from './pages/Emotions.svelte'
 
-  const PAGES = ['library', 'learning-social', 'learning-competitor', 'content-types', 'copy', 'actors', 'downloads', 'emotions']
+  const PAGES = ['library', 'learning-social', 'learning-competitor', 'content-types', 'copy', 'productions', 'actors', 'downloads', 'emotions']
   const fromHash = () => { const h = location.hash.slice(1); return PAGES.includes(h) ? h : 'library' }
   let current = $state(fromHash())
   const go = (p) => { current = p; location.hash = p }
@@ -75,6 +76,12 @@
         </a>
       </li>
       <li>
+        <a class:menu-active={current === 'productions'} onclick={() => go('productions')}>
+          <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3v18l15-9z"/></svg>
+          {$_('nav.productions')}
+        </a>
+      </li>
+      <li>
         <a class:menu-active={current === 'actors'} onclick={() => go('actors')}>
           <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>
           {$_('nav.actors')}
@@ -133,6 +140,7 @@
       {:else if current === 'learning-social'}<Learning source="social_media" {search} />
       {:else if current === 'content-types'}<Learning source="content_type" {search} />
       {:else if current === 'copy'}<Copies {search} />
+      {:else if current === 'productions'}<Productions {search} />
       {:else if current === 'actors'}<Actors {search} />
       {:else if current === 'downloads'}<Downloads />
       {:else if current === 'emotions'}<Emotions {search} />

@@ -8,7 +8,8 @@
     "content_types": "Content Types",
     "copy": "Copy",
     "downloads": "Bulk Download",
-    "emotions": "Emotions"
+    "emotions": "Emotions",
+    "productions": "Productions"
   },
   "app": {
     "search_placeholder": "Search title, description, tags…",
@@ -208,5 +209,42 @@
     "transcribe": "Transcribe",
     "queued": "Transcript queued",
     "empty": "No videos yet"
+  },
+  "productions": {
+    "title": "Productions",
+    "status": "Status",
+    "sub": "Pre-production for rendered videos: read, approve, render and watch",
+    "empty": "No productions yet",
+    "updated": "Updated",
+    "idea": "Idea",
+    "style": "Style",
+    "voice": "Voice",
+    "no_style": "No style",
+    "no_voice": "No voice",
+    "beats": "Beats",
+    "no_beats": "No beats yet",
+    "col_position": "Position",
+    "col_narration": "Narration",
+    "col_visual": "Visual",
+    "col_seconds": "Seconds",
+    "col_sfx": "SFX",
+    "renders": "Render jobs",
+    "no_renders": "No render jobs yet",
+    "job_error": "Error",
+    "approve": "Approve",
+    "approving": "Approving…",
+    "render": "Render",
+    "video": "Video",
+    "no_video": "No video rendered yet",
+    "st_draft": "Draft",
+    "st_review": "In review",
+    "st_approved": "Approved",
+    "st_rendering": "Rendering",
+    "st_rendered": "Rendered",
+    "st_failed": "Failed",
+    "job_queued": "Queued",
+    "job_running": "Running",
+    "job_done": "Done",
+    "job_failed": "Failed"
   }
 }

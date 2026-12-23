@@ -6,13 +6,17 @@ import (
 	"bufio"
 	"context"
 	"embed"
+	"errors"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 //go:embed all:analytics-dashboard
@@ -38,6 +42,9 @@ func loadEnv(path string) {
 		}
 	}
 }
+
+// stopSignals end serve cleanly, killing a running render.
+var stopSignals = []os.Signal{os.Interrupt, syscall.SIGTERM}
 
 func main() {
 	exe, _ := os.Executable()
@@ -78,9 +85,28 @@ func main() {
 		if workers < 1 {
 			workers = 2
 		}
+		// Listen first: a second copy on the same port must fail before it starts any work.
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			log.Fatal(err)
+		}
 		lib.StartDownloadWorkers(ctx, workers)
+		// A render runs in its own process group, so a signal has to be caught to kill it.
+		stopCtx, stop := signal.NotifyContext(ctx, stopSignals...)
+		defer stop()
+		rendered := lib.StartRenderWorker(stopCtx)
+		srv := &http.Server{Handler: NewServer(lib, dash)}
+		go func() {
+			<-stopCtx.Done()
+			srv.Close()
+		}()
 		log.Printf("reelbot listening on http://%s (library dir %s)", addr, dir)
-		log.Fatal(http.ListenAndServe(addr, NewServer(lib, dash)))
+		err = srv.Serve(ln)
+		stop()
+		<-rendered
+		if !errors.Is(err, http.ErrServerClosed) {
+			log.Fatal(err)
+		}
 	default:
 		log.Fatalf("usage: reelbot [serve|mcp]")
 	}

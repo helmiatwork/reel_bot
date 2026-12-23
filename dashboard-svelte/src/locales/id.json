@@ -8,7 +8,8 @@
     "content_types": "Tipe Konten",
     "copy": "Copy",
     "downloads": "Unduh Massal",
-    "emotions": "Emosi"
+    "emotions": "Emosi",
+    "productions": "Produksi"
   },
   "app": {
     "search_placeholder": "Cari judul, deskripsi, tag…",
@@ -208,5 +209,42 @@
     "transcribe": "Transkrip",
     "queued": "Transkrip diantre",
     "empty": "Belum ada video"
+  },
+  "productions": {
+    "title": "Produksi",
+    "status": "Status",
+    "sub": "Pra-produksi video hasil render: baca, setujui, render, lalu tonton",
+    "empty": "Belum ada produksi",
+    "updated": "Diperbarui",
+    "idea": "Ide",
+    "style": "Gaya",
+    "voice": "Suara",
+    "no_style": "Tanpa gaya",
+    "no_voice": "Tanpa suara",
+    "beats": "Beat",
+    "no_beats": "Belum ada beat",
+    "col_position": "Posisi",
+    "col_narration": "Narasi",
+    "col_visual": "Visual",
+    "col_seconds": "Detik",
+    "col_sfx": "SFX",
+    "renders": "Antrean render",
+    "no_renders": "Belum ada render",
+    "job_error": "Galat",
+    "approve": "Setujui",
+    "approving": "Menyetujui…",
+    "render": "Render",
+    "video": "Video",
+    "no_video": "Belum ada video hasil render",
+    "st_draft": "Draf",
+    "st_review": "Ditinjau",
+    "st_approved": "Disetujui",
+    "st_rendering": "Merender",
+    "st_rendered": "Selesai dirender",
+    "st_failed": "Gagal",
+    "job_queued": "Antre",
+    "job_running": "Berjalan",
+    "job_done": "Selesai",
+    "job_failed": "Gagal"
   }
 }

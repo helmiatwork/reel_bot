@@ -35,8 +35,18 @@ After a frontend change, run `cd dashboard-svelte && npm ci && npx vite build`, 
 - `DATABASE_URL`: `postgresql://admin:<password>@localhost:5432/content_automation`. Add `?sslmode=disable` if the server has no TLS.
 - `LIBRARY_DIR`: optional, default `./library` (media files, gitignored).
 - `yt-dlp` and `ffprobe` must be on `PATH`: `yt-dlp` for URL import, `ffprobe` for duration.
+- `PRODUCTIONS_DIR`: folder holding one folder per production, each with an executable `full.sh`. Unset: renders are refused. Set it for both `serve` and `mcp` (both read `.env`).
+- `RENDER_PATH`: optional, `:`-separated directories put in front of `PATH` for `full.sh` (launchd has a short `PATH`).
 
-On start the binary creates its tables: `media_assets`, `learnings`, `actors` and `actor_media`, `contents` and `content_beats`, `copies`, `copy_roles` and `copy_beats`. A v1 `video_assets` table is renamed automatically. Tables from earlier versions are left in place and unused.
+## Productions and rendering
+
+A production is pre-production for a code-made video: idea, style, voice and beats. Status goes `draft` or `review`, then `approved` (by the user, `POST /productions/{id}/approve` only, never MCP), then `rendering`, then `rendered` or `failed`. Changing beats, `project_dir`, voice or style of an approved, rendered or failed production returns it to `draft`. No change is accepted while a render is queued or running.
+
+The `serve` process renders one job at a time, even if two `serve` processes share the database. It runs `./full.sh render_<jobid>` inside `PRODUCTIONS_DIR/<project_dir>`; the script must write `render_<jobid>.mp4` there. It gets only `PATH`, `HOME` and `HF_HUB_OFFLINE=1`, is killed with its whole process group after 1 hour or when the server stops (the job then runs again at the next start), and on failure the last 4 KB of its output are kept in the job.
+
+Approval covers the data in the database, not the files in the project folder: whoever can edit `full.sh` decides what runs. The API has no login, so any local process can call the approve route. If the server is killed with `SIGKILL` or crashes, its `full.sh` keeps running; the next server leaves the job queued until that script has ended. This uses a lock on `PRODUCTIONS_DIR/.render.lock` that the script inherits as file descriptor 3: do not reuse or close fd 3 in `full.sh`, and do not leave a daemon running from it outside its process group, or the queue waits for that too.
+
+On start the binary creates its tables: `media_assets`, `learnings`, `actors` and `actor_media`, `contents` and `content_beats`, `copies`, `copy_roles` and `copy_beats`, `voice_presets`, `video_styles`, `productions`, `production_beats` and `render_jobs`. A v1 `video_assets` table is renamed automatically. Tables from earlier versions are left in place and unused.
 
 Nothing is deleted. Every `DELETE` route and every `archive_*` tool sets `archived_at`; restore with `PATCH {"archived": false}`, and list archived rows with `archived=1`.
 
@@ -49,6 +59,7 @@ Requests need a loopback `Host`, cross-site writes are blocked, and JSON bodies 
 - **Actors**: `GET /actors`, `GET /actors/{id}`, `POST /actors`, `PATCH /actors/{id}`, `DELETE /actors/{id}`.
 - **Contents**: `GET /contents?content_type_id=&q=&limit=&offset=` (summaries), `GET /contents/{id}` (all attributes and beats), `POST /contents` (flat JSON: `content_type_id`, `title`, any attribute, optional `beats`), `PATCH /contents/{id}` (only the fields sent; `beats` replaces the list), `DELETE /contents/{id}`. Unknown fields and bad enum values are rejected. `url` and `channel_url` must be http(s).
 - **Copies**: `GET /copies`, `GET /copies/{id}`, `POST /copies` (`content_id` or `url`, optional `title`), `PATCH /copies/{id}` (`status`, `roles` set by role name, `beats` set by position), `DELETE /copies/{id}`.
+- **Productions**: `GET|POST /voice-presets`, `GET|POST /video-styles`, `GET /productions?q=&status=&limit=&offset=`, `POST /productions`, `GET /productions/{id}` (with style, voice, beats), `PATCH /productions/{id}` (`beats` replaces the list), `DELETE /productions/{id}`, `POST /productions/{id}/approve` (body `{"updated_at": "<as shown by GET>"}`; refused if the production changed since), `POST /productions/{id}/render`, `GET /renders`, `GET /productions/{id}/video`.
 
 ## MCP
 
@@ -59,6 +70,7 @@ Register it in Claude Code with `claude mcp add reelbot -- /Users/ichigo/Documen
 - Actors: `add_actor`, `list_actors`, `get_actor`, `update_actor`, `archive_actor`.
 - Contents: `add_content`, `list_contents`, `get_content`, `update_content`, `archive_content`. Call `list_contents` first to check that a video is not already stored.
 - Copies: `add_copy`, `list_copies`, `get_copy`, `update_copy`, `archive_copy`.
+- Productions: `list_voice_presets`, `add_voice_preset`, `list_video_styles`, `add_video_style`, `add_production`, `list_productions`, `get_production`, `update_production` (also `archived`), `enqueue_render`, `list_renders`. There is no approve tool.
 
 ## macOS TCC
 

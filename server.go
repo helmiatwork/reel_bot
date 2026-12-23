@@ -676,6 +676,7 @@ func NewServer(lib *Library, dash fs.FS) http.Handler {
 			}
 		}
 	})
+	productionRoutes(mux, lib)
 	mux.Handle("GET /", http.FileServerFS(dash))
 	return guard(mux)
 }

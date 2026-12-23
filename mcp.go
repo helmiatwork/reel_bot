@@ -179,6 +179,10 @@ type listDownloadsOut struct {
 
 // RunMCP serves the library CRUD over stdio. The agent drives it on the user's instruction.
 func RunMCP(ctx context.Context, lib *Library) error {
+	return newMCPServer(lib).Run(ctx, &mcp.StdioTransport{})
+}
+
+func newMCPServer(lib *Library) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "reelbot", Version: "2.0"}, nil)
 
 	mcp.AddTool(s, &mcp.Tool{Name: "add_asset",
@@ -413,5 +417,6 @@ func RunMCP(ctx context.Context, lib *Library) error {
 			return nil, archiveOut{in.ID}, lib.ArchiveCopy(ctx, in.ID)
 		})
 
-	return s.Run(ctx, &mcp.StdioTransport{})
+	productionTools(s, lib)
+	return s
 }
