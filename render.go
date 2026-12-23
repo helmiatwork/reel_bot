@@ -45,6 +45,8 @@ var (
 
 const renderTail = 4096
 
+const byUser = "cancelled by user"
+
 func renderRoot() (string, error) {
 	dir := os.Getenv("PRODUCTIONS_DIR")
 	if dir == "" {
@@ -214,7 +216,7 @@ func claim(ctx context.Context, conn *pgx.Conn) (*claimed, bool, error) {
 	j := &claimed{}
 	err := conn.QueryRow(ctx, `SELECT id, production_id FROM render_jobs q WHERE status = 'queued' AND (kind <> 'merge' OR NOT EXISTS (
 			SELECT 1 FROM render_jobs p WHERE p.batch_id = q.batch_id AND p.kind = 'part' AND p.status IN ('queued','running')))
-		ORDER BY priority DESC, id LIMIT 1`).Scan(&j.id, &j.production)
+		ORDER BY cancel_requested DESC, priority DESC, id LIMIT 1`).Scan(&j.id, &j.production)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, nil
 	}
@@ -228,13 +230,17 @@ func claim(ctx context.Context, conn *pgx.Conn) (*claimed, bool, error) {
 			j.production).Scan(&status, &j.dir, &j.parts); err != nil {
 			return err
 		}
-		err := tx.QueryRow(ctx, "SELECT COALESCE(batch_id, id), kind, part FROM render_jobs WHERE id = $1 AND status = 'queued' FOR UPDATE",
-			j.id).Scan(&j.batch, &j.kind, &j.part)
+		var cancelled bool
+		err := tx.QueryRow(ctx, "SELECT COALESCE(batch_id, id), kind, part, cancel_requested FROM render_jobs WHERE id = $1 AND status = 'queued' FOR UPDATE",
+			j.id).Scan(&j.batch, &j.kind, &j.part, &cancelled)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil // cancelled since it was picked
 		}
 		if err != nil {
 			return err
+		}
+		if cancelled {
+			return endJob(ctx, tx, j, "cancelled", byUser, "")
 		}
 		switch status {
 		case "approved", "rendering", "rendered", "failed":
@@ -263,13 +269,16 @@ func finishRender(conn *pgx.Conn, j *claimed, output string, runErr error) error
 		if _, err := tx.Exec(ctx, "SELECT 1 FROM productions WHERE id = $1 FOR UPDATE", j.production); err != nil {
 			return err
 		}
-		var one int
-		err := tx.QueryRow(ctx, "SELECT 1 FROM render_jobs WHERE id = $1 AND status = 'running' FOR UPDATE", j.id).Scan(&one)
+		var cancelled bool
+		err := tx.QueryRow(ctx, "SELECT cancel_requested FROM render_jobs WHERE id = $1 AND status = 'running' FOR UPDATE", j.id).Scan(&cancelled)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
+		}
+		if cancelled { // however the program ended
+			return endJob(ctx, tx, j, "cancelled", byUser, "")
 		}
 		if runErr == nil && j.kind == "part" {
 			output, runErr = keepPart(j, output)
@@ -289,9 +298,8 @@ func endJob(ctx context.Context, tx pgx.Tx, j *claimed, status, msg, output stri
 		j.id, status, msg, output); err != nil {
 		return err
 	}
-	if j.kind == "part" && status != "done" {
-		if _, err := tx.Exec(ctx, `UPDATE render_jobs SET status = 'cancelled', error = $2, finished_at = now()
-			WHERE batch_id = $1 AND kind = 'merge' AND status = 'queued'`, j.batch, fmt.Sprintf("part %d %s", j.part, status)); err != nil {
+	if status != "done" {
+		if err := cancelMerge(ctx, tx, j, status); err != nil {
 			return err
 		}
 	}
@@ -301,6 +309,16 @@ func endJob(ctx context.Context, tx pgx.Tx, j *claimed, status, msg, output stri
 		}
 	}
 	return settle(ctx, tx, j.production, j.batch)
+}
+
+// cancelMerge cancels the queued merge of a part's batch, saying which part ended how.
+func cancelMerge(ctx context.Context, tx pgx.Tx, j *claimed, how string) error {
+	if j.kind != "part" {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `UPDATE render_jobs SET status = 'cancelled', error = $2, finished_at = now()
+		WHERE batch_id = $1 AND kind = 'merge' AND status = 'queued'`, j.batch, fmt.Sprintf("part %d %s", j.part, how))
+	return err
 }
 
 // settle takes a production out of 'rendering' once it has nothing queued or running: 'rendered' if
@@ -335,8 +353,8 @@ func renderEnv() []string {
 	return []string{"PATH=" + path, "HOME=" + os.Getenv("HOME"), "HF_HUB_OFFLINE=1"}
 }
 
-// runRender does one job's work and returns the video it produced. conn carries the render lock: if it
-// stops answering it is closed and the render killed.
+// runRender does one job's work and returns the video it produced. A requested cancel kills it.
+// conn carries the render lock: if it stops answering it is closed and the render killed.
 func runRender(ctx context.Context, conn *pgx.Conn, lock *os.File, j *claimed) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, renderTimeout)
 	defer cancel()
@@ -367,8 +385,11 @@ func runRender(ctx context.Context, conn *pgx.Conn, lock *os.File, j *claimed) (
 				continue
 			}
 			pctx, stop := context.WithTimeout(context.Background(), renderPingTimeout)
-			if conn.Ping(pctx) != nil {
+			var cancelled bool
+			if err := conn.QueryRow(pctx, "SELECT cancel_requested FROM render_jobs WHERE id = $1", j.id).Scan(&cancelled); err != nil {
 				conn.Close(pctx)
+				cancel()
+			} else if cancelled {
 				cancel()
 			}
 			stop()

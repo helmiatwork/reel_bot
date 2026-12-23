@@ -105,9 +105,21 @@ func productionRoutes(mux *http.ServeMux, lib *Library) {
 	mux.HandleFunc("GET /renders", func(w http.ResponseWriter, r *http.Request) {
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 		offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
-		v, err := lib.ListRenders(r.Context(), limit, offset)
+		v, err := lib.ListRenders(r.Context(), limit, offset, r.URL.Query().Get("status"))
 		reply(w, map[string]any{"renders": v}, err)
 	})
+	for action, fn := range map[string]func(context.Context, int64) (RenderJob, error){
+		"cancel": lib.CancelRender, "retry": lib.RetryRender, "top": lib.MoveRenderTop,
+	} {
+		mux.HandleFunc("POST /renders/{id}/"+action, withID(func(w http.ResponseWriter, r *http.Request, id int64) {
+			v, err := fn(r.Context(), id)
+			reply(w, v, err)
+		}))
+	}
+	mux.HandleFunc("POST /productions/{id}/cancel-renders", withID(func(w http.ResponseWriter, r *http.Request, id int64) {
+		v, err := lib.CancelProductionRenders(r.Context(), id)
+		reply(w, map[string]any{"cancelled": v}, err)
+	}))
 }
 
 type renderIn struct {

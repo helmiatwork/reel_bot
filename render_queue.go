@@ -25,10 +25,16 @@ type RenderJob struct {
 	Part         int        `json:"part" jsonschema:"part number; 0 for full and merge"`
 	BatchID      int64      `json:"batch_id" jsonschema:"jobs queued together share it"`
 	Priority     int        `json:"priority" jsonschema:"queued jobs run by priority (high first), then id"`
+	// CancelRequested is a running job the worker has been asked to kill.
+	CancelRequested bool     `json:"cancel_requested"`
+	Title           string   `json:"title" jsonschema:"title of the production"`
+	DurationSeconds *float64 `json:"duration_seconds" jsonschema:"from start to finish, or to now while running"`
 }
 
 const renderCols = `id, production_id, status, error, output_path, created_at, started_at, finished_at,
-	kind, part, COALESCE(batch_id, id), priority`
+	kind, part, COALESCE(batch_id, id), priority, cancel_requested,
+	(SELECT title FROM productions p WHERE p.id = render_jobs.production_id),
+	EXTRACT(EPOCH FROM COALESCE(finished_at, CASE WHEN status = 'running' THEN now() END) - started_at)::float8`
 
 func renderJobs(rows pgx.Rows, err error) ([]RenderJob, error) {
 	if err != nil {
@@ -100,9 +106,154 @@ func queue(ctx context.Context, tx pgx.Tx, id int64, d draft, parts []int) (Rend
 	return pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[RenderJob])
 }
 
-func (l *Library) ListRenders(ctx context.Context, limit, offset int) ([]RenderJob, error) {
+// ListRenders is newest first; status "queued" lists in the order the jobs will run.
+func (l *Library) ListRenders(ctx context.Context, limit, offset int, status ...string) ([]RenderJob, error) {
 	limit, offset = page(limit, offset)
-	return renderJobs(l.pool.Query(ctx, "SELECT "+renderCols+" FROM render_jobs ORDER BY id DESC LIMIT $1 OFFSET $2", limit, offset))
+	where, order, args := "true", "id DESC", []any{limit, offset}
+	if len(status) > 0 && status[0] != "" {
+		switch status[0] {
+		case "queued":
+			order = "priority DESC, id"
+		case "running", "done", "failed", "cancelled":
+		default:
+			return nil, bad("status must be queued, running, done, failed or cancelled")
+		}
+		where, args = "status = $3", append(args, status[0])
+	}
+	return renderJobs(l.pool.Query(ctx, "SELECT "+renderCols+" FROM render_jobs WHERE "+where+" ORDER BY "+order+" LIMIT $1 OFFSET $2", args...))
+}
+
+var errRenderNotFound = &UserError{Msg: "render job not found", NotFound: true}
+
+// productionOf is the production of a job; it never changes.
+func (l *Library) productionOf(ctx context.Context, job int64) (id int64, err error) {
+	err = l.pool.QueryRow(ctx, "SELECT production_id FROM render_jobs WHERE id = $1", job).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = errRenderNotFound
+	}
+	return
+}
+
+// withJob runs fn holding the job's production lock and row, and returns the job as fn left it.
+func (l *Library) withJob(ctx context.Context, id int64, fn func(tx pgx.Tx, j *claimed, status string) error) (RenderJob, error) {
+	var out RenderJob
+	production, err := l.productionOf(ctx, id)
+	if err != nil {
+		return out, err
+	}
+	err = pgx.BeginFunc(ctx, l.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT 1 FROM productions WHERE id = $1 FOR UPDATE", production); err != nil {
+			return err
+		}
+		j := &claimed{id: id, production: production}
+		var status string
+		if err := tx.QueryRow(ctx, "SELECT status, COALESCE(batch_id, id), kind, part FROM render_jobs WHERE id = $1 FOR UPDATE",
+			id).Scan(&status, &j.batch, &j.kind, &j.part); err != nil {
+			return err
+		}
+		if err := fn(tx, j, status); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, "SELECT "+renderCols+" FROM render_jobs WHERE id = $1", id)
+		if err != nil {
+			return err
+		}
+		out, err = pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[RenderJob])
+		return err
+	})
+	return out, err
+}
+
+// cancelJob ends a queued job now; a running one is flagged and the worker kills it within a beat.
+func cancelJob(ctx context.Context, tx pgx.Tx, j *claimed, status string) error {
+	switch status {
+	case "queued":
+		return endJob(ctx, tx, j, "cancelled", byUser, "")
+	case "running":
+		if _, err := tx.Exec(ctx, "UPDATE render_jobs SET cancel_requested = true WHERE id = $1", j.id); err != nil {
+			return err
+		}
+		return cancelMerge(ctx, tx, j, "cancelled")
+	}
+	return bad("render job %d is already %s", j.id, status)
+}
+
+// CancelRender cancels a queued or running job; a part takes its batch's merge with it.
+func (l *Library) CancelRender(ctx context.Context, id int64) (RenderJob, error) {
+	return l.withJob(ctx, id, func(tx pgx.Tx, j *claimed, status string) error { return cancelJob(ctx, tx, j, status) })
+}
+
+// CancelProductionRenders cancels every queued or running job of a production and returns them.
+func (l *Library) CancelProductionRenders(ctx context.Context, id int64) ([]RenderJob, error) {
+	out := []RenderJob{}
+	err := pgx.BeginFunc(ctx, l.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, "SELECT 1 FROM productions WHERE id = $1 FOR UPDATE", id)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return errProductionNotFound
+		}
+		// the merge first, so that it is recorded as cancelled by the user and not by its parts
+		active, err := renderJobs(tx.Query(ctx, "SELECT "+renderCols+` FROM render_jobs
+			WHERE production_id = $1 AND status IN ('queued','running') ORDER BY kind <> 'merge', id`, id))
+		if err != nil {
+			return err
+		}
+		ids := []int64{}
+		for _, a := range active {
+			ids = append(ids, a.ID)
+			if err := cancelJob(ctx, tx, &claimed{id: a.ID, production: id, batch: a.BatchID, kind: a.Kind, part: a.Part}, a.Status); err != nil {
+				return err
+			}
+		}
+		out, err = renderJobs(tx.Query(ctx, "SELECT "+renderCols+" FROM render_jobs WHERE id = ANY($1) ORDER BY id", ids))
+		return err
+	})
+	return out, err
+}
+
+// RetryRender queues a failed or cancelled job again, under the same conditions as EnqueueRender.
+// A part comes with a new merge; the returned job is the last of the new batch.
+func (l *Library) RetryRender(ctx context.Context, id int64) (RenderJob, error) {
+	var out RenderJob
+	production, err := l.productionOf(ctx, id)
+	if err != nil {
+		return out, err
+	}
+	err = l.withLocked(ctx, production, func(tx pgx.Tx, d draft) (err error) {
+		var status, kind string
+		var part int
+		if err := tx.QueryRow(ctx, "SELECT status, kind, part FROM render_jobs WHERE id = $1", id).Scan(&status, &kind, &part); err != nil {
+			return err
+		}
+		if status != "failed" && status != "cancelled" {
+			return bad("only a failed or cancelled render can be retried (job %d is %s)", id, status)
+		}
+		if (kind == "full") != (d.parts == 0) || part > d.parts {
+			return bad("job %d no longer fits the production's part_count (%d); queue a new render", id, d.parts)
+		}
+		var parts []int
+		if kind == "part" {
+			parts = []int{part}
+		}
+		out, err = queue(ctx, tx, production, d, parts)
+		return err
+	})
+	return out, err
+}
+
+// MoveRenderTop puts the queued jobs of a job's whole batch before every other queued job.
+func (l *Library) MoveRenderTop(ctx context.Context, id int64) (RenderJob, error) {
+	return l.withJob(ctx, id, func(tx pgx.Tx, j *claimed, status string) error {
+		if status != "queued" {
+			return bad("only a queued render can be moved (job %d is %s)", id, status)
+		}
+		_, err := tx.Exec(ctx, `UPDATE render_jobs SET priority = (SELECT COALESCE(max(priority), 0) + 1 FROM render_jobs
+				WHERE status = 'queued' AND COALESCE(batch_id, id) <> $1)
+			WHERE COALESCE(batch_id, id) = $1 AND status = 'queued'`, j.batch)
+		return err
+	})
 }
 
 // VideoPath is the stored output of a production, only if it is still a file inside PRODUCTIONS_DIR.
