@@ -1,0 +1,222 @@
+<script>
+  import { _, locale } from 'svelte-i18n'
+  import { canApprove, canRender, canWatch, hasActiveJob, jobsFor } from '../lib/productions.js'
+
+  let { search = '' } = $props()
+
+  const POLL_MS = 3000
+  const TONE = { draft: '', review: 'badge-warning', approved: 'badge-primary', rendering: 'badge-info', rendered: 'badge-success', failed: 'badge-error' }
+  const tone = (s) => TONE[s] ?? ''
+  const fmt = (s) => (s ? new Date(s).toLocaleString($locale) : '')
+
+  let items = $state([])
+  let total = $state(0)
+  let loading = $state(true)
+  let busy = $state(false)
+  let err = $state('')
+
+  let detail = $state(null) // ProductionDetail of the open dialog
+  let jobs = $state([]) // render jobs of that production, newest first
+  let dlg
+
+  const active = $derived(hasActiveJob(jobs))
+  const videoSrc = $derived(detail ? `/productions/${detail.id}/video?job=${jobs.find((j) => j.status === 'done')?.id ?? 0}` : '')
+
+  async function call(path, opts) {
+    const r = await fetch(path, opts)
+    const body = await r.json().catch(() => ({}))
+    if (!r.ok) throw new Error(body.detail || `HTTP ${r.status}`)
+    return body
+  }
+  const json = (method, body) => ({ method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+
+  async function load() {
+    loading = true
+    try {
+      const r = await call(`/productions?${new URLSearchParams({ q: search, limit: 100 })}`)
+      items = r.productions; total = r.total
+    } catch (e) { err = e.message } finally { loading = false }
+  }
+  let t
+  $effect(() => {
+    const q = search // re-run the search on every keystroke, debounced
+    clearTimeout(t)
+    t = setTimeout(load, 250)
+    return () => clearTimeout(t)
+  })
+
+  // The renders list is global; the newest 200 jobs cover every production that is still being worked on.
+  async function fetchProduction(id) {
+    const [d, r] = await Promise.all([call(`/productions/${id}`), call('/renders?limit=200')])
+    return { d, jobs: jobsFor(r.renders, id) }
+  }
+
+  async function refresh(id) {
+    try {
+      const v = await fetchProduction(id)
+      if (detail?.id === id) { detail = v.d; jobs = v.jobs } // the dialog may have closed while this was in flight
+    } catch (e) { err = e.message }
+  }
+
+  async function open(id) {
+    err = ''
+    try {
+      const v = await fetchProduction(id)
+      detail = v.d; jobs = v.jobs
+      dlg.showModal()
+    } catch (e) { err = e.message }
+  }
+
+  // Poll only while a job is queued or running; the effect's cleanup stops it on close or page change.
+  $effect(() => {
+    if (!active || !detail) return
+    const id = detail.id
+    const timer = setInterval(() => refresh(id), POLL_MS)
+    return () => clearInterval(timer)
+  })
+
+  async function approve() {
+    busy = true; err = ''
+    const id = detail.id
+    try {
+      const v = await call(`/productions/${id}/approve`, json('POST', { updated_at: detail.updated_at }))
+      if (detail?.id === id) detail = v // the dialog may now show another production
+      await load()
+    } catch (e) {
+      err = e.message
+      await refresh(id) // re-read the current version before the user approves again
+    } finally { busy = false }
+  }
+
+  async function render() {
+    busy = true; err = ''
+    const id = detail.id
+    try {
+      await call(`/productions/${id}/render`, { method: 'POST' })
+      await refresh(id)
+    } catch (e) { err = e.message } finally { busy = false }
+  }
+
+  function close() {
+    detail = null; jobs = []; err = ''
+  }
+</script>
+
+{#if loading || busy}
+  <progress class="progress progress-primary fixed left-0 right-0 top-0 z-50 h-1 w-full rounded-none"></progress>
+{/if}
+
+<div class="mb-5 flex items-center justify-between gap-3">
+  <div>
+    <h1 class="text-xl font-semibold">{$_('productions.title')}</h1>
+    <div class="text-sm text-secondary">{$_('productions.sub')}</div>
+  </div>
+  <span class="badge badge-lg">{total}</span>
+</div>
+{#if err && !detail}<div class="alert alert-error alert-soft mb-3 py-2 text-sm">{err}</div>{/if}
+
+<div class="overflow-x-auto rounded-box border border-base-300 bg-base-100">
+  <table class="table">
+    <thead>
+      <tr>
+        <th>{$_('productions.title')}</th>
+        <th>{$_('productions.status')}</th>
+        <th>{$_('productions.updated')}</th>
+      </tr>
+    </thead>
+    <tbody>
+      {#each items as it (it.id)}
+        <tr>
+          <td><button class="link link-hover text-left font-semibold" onclick={() => open(it.id)}>{it.title}</button></td>
+          <td><span class="badge badge-sm {tone(it.status)}">{$_('productions.st_' + it.status)}</span></td>
+          <td class="text-sm text-secondary">{fmt(it.updated_at)}</td>
+        </tr>
+      {:else}
+        {#if !loading}<tr><td colspan="3" class="text-secondary">{$_('productions.empty')}</td></tr>{/if}
+      {/each}
+    </tbody>
+  </table>
+</div>
+
+<dialog bind:this={dlg} class="modal" onclose={close}>
+  <div class="modal-box w-11/12 max-w-6xl">
+    {#if detail}
+      <div class="mb-4 flex flex-wrap items-center gap-3">
+        <h2 class="min-w-0 flex-1 text-lg font-semibold break-words">{detail.title}</h2>
+        <span class="badge {tone(detail.status)}">{$_('productions.st_' + detail.status)}</span>
+        <span class="text-sm text-secondary">{$_('productions.updated')}: {fmt(detail.updated_at)}</span>
+      </div>
+
+      <div class="mb-4 grid gap-3 text-sm md:grid-cols-3">
+        <div class="md:col-span-3"><div class="text-secondary">{$_('productions.idea')}</div><p class="whitespace-pre-line break-words">{detail.idea}</p></div>
+        <div><div class="text-secondary">{$_('productions.style')}</div><div>{detail.style?.name ?? $_('productions.no_style')}</div></div>
+        <div><div class="text-secondary">{$_('productions.voice')}</div><div>{detail.voice?.name ?? $_('productions.no_voice')}</div></div>
+        <div><div class="text-secondary">{$_('productions.project_dir')}</div><div class="font-mono font-semibold break-all">{detail.project_dir ? `${detail.project_dir}/full.sh` : $_('productions.not_set')}</div></div>
+        {#if detail.notes}<div class="md:col-span-3"><div class="text-secondary">{$_('productions.notes')}</div><p class="whitespace-pre-line break-words">{detail.notes}</p></div>{/if}
+      </div>
+
+      {#if canWatch(detail)}
+        <!-- svelte-ignore a11y_media_has_caption: no caption file exists for renders; the narration is in the beats table below -->
+        <video class="mb-4 w-full rounded border border-base-300 bg-black" controls preload="metadata" src={videoSrc}></video>
+      {:else}
+        <div class="mb-4 text-sm text-secondary">{$_('productions.no_video')}</div>
+      {/if}
+
+      <div class="mb-1 text-sm font-semibold">{$_('productions.beats')} ({detail.beats.length})</div>
+      {#if detail.beats.length}
+        <div class="mb-5 overflow-x-auto">
+          <table class="table table-sm">
+            <thead>
+              <tr><th>{$_('productions.col_position')}</th><th>{$_('productions.col_narration')}</th><th>{$_('productions.col_visual')}</th><th>{$_('productions.col_seconds')}</th><th>{$_('productions.col_sfx')}</th></tr>
+            </thead>
+            <tbody>
+              {#each detail.beats as b (b.position)}
+                <tr class="align-top">
+                  <td>{b.position}</td>
+                  <td class="whitespace-pre-line break-words">{b.narration}</td>
+                  <td class="whitespace-pre-line break-words">{b.visual}</td>
+                  <td>{b.seconds}</td>
+                  <td class="break-words">{b.sfx}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {:else}
+        <div class="mb-5 text-sm text-secondary">{$_('productions.no_beats')}</div>
+      {/if}
+
+      <div class="mb-1 text-sm font-semibold">{$_('productions.renders')}</div>
+      {#if jobs.length}
+        <ul class="mb-2 flex flex-col gap-2 text-sm">
+          {#each jobs as j (j.id)}
+            <li class="rounded border border-base-300 p-2">
+              <div class="flex items-center gap-2">
+                <span class="badge badge-sm">{$_('productions.job_' + j.status)}</span>
+                <span class="text-secondary">#{j.id} · {fmt(j.created_at)}</span>
+              </div>
+              {#if j.error}
+                <div class="mt-1 text-xs text-secondary">{$_('productions.job_error')}</div>
+                <pre class="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded bg-base-200 p-2 text-xs">{j.error}</pre>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      {:else}
+        <div class="mb-2 text-sm text-secondary">{$_('productions.no_renders')}</div>
+      {/if}
+
+      {#if err}<div class="alert alert-error alert-soft mt-3 py-2 text-sm">{err}</div>{/if}
+      <div class="modal-action">
+        {#if canApprove(detail)}
+          <button class="btn btn-primary btn-sm" disabled={busy} onclick={approve}>{busy ? $_('productions.approving') : $_('productions.approve')}</button>
+        {/if}
+        {#if canRender(detail, jobs)}
+          <button class="btn btn-sm" disabled={busy} onclick={render}>{$_('productions.render')}</button>
+        {/if}
+        <button class="btn btn-sm" onclick={() => dlg.close()}>{$_('learning.cancel')}</button>
+      </div>
+    {/if}
+  </div>
+  <form method="dialog" class="modal-backdrop"><button aria-label="close">close</button></form>
+</dialog>

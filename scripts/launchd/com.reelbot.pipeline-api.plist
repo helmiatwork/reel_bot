@@ -1,19 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  launchd agent: pipeline-api (:8000). Also runs the claude CLI in-process (claude_runner.py),
-  so the logged-in `claude` must be on PATH below.
-  Start order: postgres first (com.reelbot.postgres); pipeline-api retries via KeepAlive.
-
-  Install (per-user):
-    cp scripts/launchd/com.reelbot.pipeline-api.plist ~/Library/LaunchAgents/
-    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.reelbot.pipeline-api.plist
+  launchd agent: reelbot (:8000), the Go server. Build first: go build -o reelbot .
+  Install: cp scripts/launchd/com.reelbot.pipeline-api.plist ~/Library/LaunchAgents/
+           launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.reelbot.pipeline-api.plist
   Restart: launchctl kickstart -k gui/$(id -u)/com.reelbot.pipeline-api
-  Remove:  launchctl bootout gui/$(id -u)/com.reelbot.pipeline-api
-  Logs: tail -f ~/Library/Logs/reelbot/pipeline-api.log  (mkdir -p ~/Library/Logs/reelbot before install)
-
-  macOS TCC: the repo is under ~/Documents. If the log shows "Operation not permitted", grant
-  Full Disk Access to /bin/sh AND the venv python (realpath pipeline-api/.venv/bin/python),
-  since `exec uvicorn` replaces sh. Fallback: run scripts/start-pipeline-api.sh with nohup.
+  Logs:    tail -f ~/Library/Logs/reelbot/pipeline-api.log
 -->
 <plist version="1.0">
 <dict>
@@ -22,8 +13,8 @@
 
     <key>ProgramArguments</key>
     <array>
-        <string>/bin/sh</string>
-        <string>/Users/ichigo/Documents/repo/helmi/reelbot/scripts/start-pipeline-api.sh</string>
+        <string>/Users/ichigo/Documents/repo/helmi/reelbot/reelbot</string>
+        <string>serve</string>
     </array>
 
     <key>WorkingDirectory</key>
@@ -31,6 +22,10 @@
 
     <key>EnvironmentVariables</key>
     <dict>
+        <key>DATABASE_URL</key>
+        <string>postgresql://ichigo@localhost:5433/reelbot?sslmode=disable</string>
+        <key>REELBOT_ADDR</key>
+        <string>127.0.0.1:8090</string>
         <key>PATH</key>
         <string>/Users/ichigo/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
     </dict>
