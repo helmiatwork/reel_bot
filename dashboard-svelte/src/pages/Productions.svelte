@@ -79,7 +79,8 @@
     busy = true; err = ''
     const id = detail.id
     try {
-      detail = await call(`/productions/${id}/approve`, json('POST', { updated_at: detail.updated_at }))
+      const v = await call(`/productions/${id}/approve`, json('POST', { updated_at: detail.updated_at }))
+      if (detail?.id === id) detail = v // the dialog may now show another production
       await load()
     } catch (e) {
       err = e.message
@@ -150,6 +151,8 @@
         <div class="md:col-span-3"><div class="text-secondary">{$_('productions.idea')}</div><p class="whitespace-pre-line break-words">{detail.idea}</p></div>
         <div><div class="text-secondary">{$_('productions.style')}</div><div>{detail.style?.name ?? $_('productions.no_style')}</div></div>
         <div><div class="text-secondary">{$_('productions.voice')}</div><div>{detail.voice?.name ?? $_('productions.no_voice')}</div></div>
+        <div><div class="text-secondary">{$_('productions.project_dir')}</div><div class="font-mono font-semibold break-all">{detail.project_dir ? `${detail.project_dir}/full.sh` : $_('productions.not_set')}</div></div>
+        {#if detail.notes}<div class="md:col-span-3"><div class="text-secondary">{$_('productions.notes')}</div><p class="whitespace-pre-line break-words">{detail.notes}</p></div>{/if}
       </div>
 
       {#if canWatch(detail)}

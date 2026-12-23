@@ -245,6 +245,9 @@
     "job_queued": "Antre",
     "job_running": "Berjalan",
     "job_done": "Selesai",
-    "job_failed": "Gagal"
+    "job_failed": "Gagal",
+    "project_dir": "Menjalankan",
+    "not_set": "belum diisi",
+    "notes": "Catatan"
   }
 }
