@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strconv"
 	"time"
@@ -83,7 +85,11 @@ func productionRoutes(mux *http.ServeMux, lib *Library) {
 		postJSON(w, r, func(in approveIn) (any, error) { return lib.ApproveProduction(r.Context(), id, in.UpdatedAt) })
 	}))
 	mux.HandleFunc("POST /productions/{id}/render", withID(func(w http.ResponseWriter, r *http.Request, id int64) {
-		v, err := lib.EnqueueRender(r.Context(), id)
+		var in renderIn
+		if !optionalJSON(w, r, &in) {
+			return
+		}
+		v, err := lib.EnqueueRender(r.Context(), id, in.Parts...)
 		reply(w, v, err)
 	}))
 	mux.HandleFunc("GET /productions/{id}/video", withID(func(w http.ResponseWriter, r *http.Request, id int64) {
@@ -102,6 +108,28 @@ func productionRoutes(mux *http.ServeMux, lib *Library) {
 		v, err := lib.ListRenders(r.Context(), limit, offset)
 		reply(w, map[string]any{"renders": v}, err)
 	})
+}
+
+type renderIn struct {
+	Parts []int `json:"parts"`
+}
+
+// optionalJSON is postJSON's decoding for a route that also takes no body at all.
+func optionalJSON(w http.ResponseWriter, r *http.Request, in any) bool {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+	if err == nil && len(body) == 0 {
+		return true
+	}
+	if !requireJSON(w, r) {
+		return false
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err != nil || dec.Decode(in) != nil {
+		fail(w, bad("invalid JSON body"))
+		return false
+	}
+	return true
 }
 
 // approveIn carries the updated_at of the version the user looked at; a missing one never matches.
