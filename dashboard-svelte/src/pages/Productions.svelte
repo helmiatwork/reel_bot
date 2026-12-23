@@ -2,7 +2,7 @@
   import { _, locale } from 'svelte-i18n'
   import { canApprove, canRender, canWatch, hasActiveJob, jobsFor } from '../lib/productions.js'
 
-  let { search = '' } = $props()
+  let { search = '', focusId = null } = $props()
 
   const POLL_MS = 3000
   const TONE = { draft: '', review: 'badge-warning', approved: 'badge-primary', rendering: 'badge-info', rendered: 'badge-success', failed: 'badge-error' }
@@ -66,6 +66,9 @@
       dlg.showModal()
     } catch (e) { err = e.message }
   }
+
+  // The render queue asks for one production to open here.
+  $effect(() => { if (focusId) open(focusId) })
 
   // Poll only while a job is queued or running; the effect's cleanup stops it on close or page change.
   $effect(() => {
