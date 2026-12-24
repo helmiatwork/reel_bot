@@ -1,7 +1,7 @@
 <script>
   import { _, locale } from 'svelte-i18n'
   import { canApprove, canRender, canWatch, hasActiveJob, jobsFor, parsePartCount, selectedParts } from '../lib/productions.js'
-  import { canPreview, collectPages, partRows, sortNewest } from '../lib/renderQueue.js'
+  import { collectPages, mergeJobs, partRows, sortNewest } from '../lib/renderQueue.js'
 
   let { search = '', focusId = null } = $props()
 
@@ -57,7 +57,7 @@
       call(`/productions/${id}`),
       collectPages((offset) => call(`/renders?production_id=${id}&limit=200&offset=${offset}`).then((r) => r.renders))
     ])
-    return { d, jobs: sortNewest(jobsFor(rows, id)) }
+    return { d, jobs: sortNewest(mergeJobs(jobsFor(rows, id))) }
   }
 
   // A new part_count (from this dialog or from the server) resets the field and the ticks; the same count keeps what was typed.
@@ -224,10 +224,10 @@
               <input type="checkbox" class="checkbox checkbox-sm" aria-label={$_('render_queue.kind_part', { values: { part: row.part } })} checked={picked.includes(row.part)} disabled={busy} onchange={() => togglePick(row.part)} />
               <span class="font-semibold">{$_('render_queue.kind_part', { values: { part: row.part } })}</span>
               {#if row.job}<span class="badge badge-sm">{$_('render_queue.st_' + row.job.status)}</span>{:else}<span class="text-secondary">{$_('productions.part_none')}</span>{/if}
-              {#if row.job && canPreview(row.job, jobs)}<button class="btn btn-xs" onclick={() => togglePreview(row.part)}>{previewPart === row.part ? $_('render_queue.hide_preview') : $_('render_queue.preview')}</button>{/if}
-              {#if row.job && previewPart === row.part}
+              {#if row.done}<button class="btn btn-xs" onclick={() => togglePreview(row.part)}>{previewPart === row.part ? $_('render_queue.hide_preview') : $_('render_queue.preview')}</button>{/if}
+              {#if row.done && previewPart === row.part}
                 <!-- svelte-ignore a11y_media_has_caption: renders have no caption file -->
-                <video class="w-full rounded border border-base-300 bg-black" controls preload="metadata" src={`/renders/${row.job.id}/video`}></video>
+                <video class="w-full rounded border border-base-300 bg-black" controls preload="metadata" src={`/renders/${row.done.id}/video`}></video>
               {/if}
             </li>
           {/each}

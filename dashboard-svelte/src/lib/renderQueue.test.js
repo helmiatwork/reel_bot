@@ -146,3 +146,13 @@ test('collectPages makes one call when the first page is empty', async () => {
   assert.deepEqual(await collectPages(async () => { calls++; return [] }, 200), [])
   assert.equal(calls, 1)
 })
+
+test('partRows keeps the newest done job for preview while a newer one is queued', () => {
+  const jobs = [
+    { id: 12, status: 'queued', kind: 'part', production_id: 1, part: 1 },
+    { id: 7, status: 'done', kind: 'part', production_id: 1, part: 1 }
+  ]
+  const [row] = partRows(1, 1, jobs)
+  assert.equal(row.job.id, 12)
+  assert.equal(row.done.id, 7)
+})

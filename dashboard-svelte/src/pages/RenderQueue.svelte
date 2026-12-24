@@ -144,7 +144,7 @@
       </div>
     </td>
   </tr>
-  {#if previewId === j.id}
+  {#if previewId === j.id && canPreview(j, all)}
     <tr>
       <td colspan="6">
         <!-- svelte-ignore a11y_media_has_caption: renders have no caption file -->

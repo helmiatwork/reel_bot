@@ -54,10 +54,14 @@ export function canPreview(job, jobs) {
   return latestPartJobs(jobs.filter((j) => j.status === 'done')).get(`${job.production_id}:${job.part}`)?.id === job.id
 }
 
-// One row per part 1..partCount of one production, with its newest part job (null when never rendered).
+// One row per part 1..partCount: its newest part job (status) and its newest DONE job (preview), null if none.
 export function partRows(productionId, partCount, jobs) {
   const latest = latestPartJobs(jobs)
-  return Array.from({ length: partCount }, (_, i) => ({ part: i + 1, job: latest.get(`${productionId}:${i + 1}`) ?? null }))
+  const done = latestPartJobs(jobs.filter((j) => j.status === 'done'))
+  return Array.from({ length: partCount }, (_, i) => {
+    const key = `${productionId}:${i + 1}`
+    return { part: i + 1, job: latest.get(key) ?? null, done: done.get(key) ?? null }
+  })
 }
 
 // m:ss from the server's seconds (float); empty when the job has no duration yet.
