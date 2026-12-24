@@ -1,7 +1,7 @@
 <script>
   import { _, locale } from 'svelte-i18n'
   import { canApprove, canRender, canWatch, hasActiveJob, jobsFor, parsePartCount, selectedParts } from '../lib/productions.js'
-  import { canPreview, partRows } from '../lib/renderQueue.js'
+  import { canPreview, collectPages, partRows, sortNewest } from '../lib/renderQueue.js'
 
   let { search = '', focusId = null } = $props()
 
@@ -25,6 +25,7 @@
 
   const active = $derived(hasActiveJob(jobs))
   const partCountNew = $derived(parsePartCount(partInput))
+  const chosen = $derived(detail ? selectedParts(picked, detail.part_count) : [])
   const videoSrc = $derived(detail ? `/productions/${detail.id}/video?job=${jobs.find((j) => j.status === 'done')?.id ?? 0}` : '')
 
   async function call(path, opts) {
@@ -50,16 +51,26 @@
     return () => clearTimeout(t)
   })
 
-  // The renders list is global; the newest 200 jobs cover every production that is still being worked on.
+  // Every render of this production, read page by page; the client filter keeps the answer right if the server ignores production_id.
   async function fetchProduction(id) {
-    const [d, r] = await Promise.all([call(`/productions/${id}`), call('/renders?limit=200')])
-    return { d, jobs: jobsFor(r.renders, id) }
+    const [d, rows] = await Promise.all([
+      call(`/productions/${id}`),
+      collectPages((offset) => call(`/renders?production_id=${id}&limit=200&offset=${offset}`).then((r) => r.renders))
+    ])
+    return { d, jobs: sortNewest(jobsFor(rows, id)) }
+  }
+
+  // A new part_count (from this dialog or from the server) resets the field and the ticks; the same count keeps what was typed.
+  function applyDetail(d, j) {
+    if (detail?.id !== d.id || detail.part_count !== d.part_count) { partInput = String(d.part_count); picked = [] }
+    if (detail?.id !== d.id) previewPart = null
+    detail = d; jobs = j
   }
 
   async function refresh(id) {
     try {
       const v = await fetchProduction(id)
-      if (detail?.id === id) { detail = v.d; jobs = v.jobs } // the dialog may have closed while this was in flight
+      if (detail?.id === id) applyDetail(v.d, v.jobs) // the dialog may have closed while this was in flight
     } catch (e) { err = e.message }
   }
 
@@ -67,8 +78,7 @@
     err = ''
     try {
       const v = await fetchProduction(id)
-      detail = v.d; jobs = v.jobs
-      partInput = String(v.d.part_count); picked = []; previewPart = null
+      applyDetail(v.d, v.jobs)
       dlg.showModal()
     } catch (e) { err = e.message }
   }
@@ -97,8 +107,9 @@
     } finally { busy = false }
   }
 
-  // No parts: render every part (or the one full.sh render when part_count is 0).
+  // No argument: every part (or the one full.sh render when part_count is 0). An empty list is refused, because the server would render all parts.
   async function render(parts) {
+    if (parts && parts.length === 0) return
     busy = true; err = ''
     const id = detail.id
     try {
@@ -117,7 +128,6 @@
     try {
       await call(`/productions/${id}`, json('PATCH', { part_count: n }))
       await refresh(id)
-      if (detail?.id === id) partInput = String(detail.part_count)
       await load()
     } catch (e) { err = e.message } finally { busy = false }
   }
@@ -283,7 +293,7 @@
         {#if canRender(detail, jobs)}
           {#if detail.part_count > 0}
             <button class="btn btn-sm" disabled={busy} onclick={() => render()}>{$_('productions.render_all')}</button>
-            <button class="btn btn-sm" disabled={busy || picked.length === 0} onclick={() => render(selectedParts(picked, detail.part_count))}>{$_('productions.render_selected', { values: { n: picked.length } })}</button>
+            <button class="btn btn-sm" disabled={busy || chosen.length === 0} onclick={() => render(chosen)}>{$_('productions.render_selected', { values: { n: chosen.length } })}</button>
           {:else}
             <button class="btn btn-sm" disabled={busy} onclick={() => render()}>{$_('productions.render')}</button>
           {/if}

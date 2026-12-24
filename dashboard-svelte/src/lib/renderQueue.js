@@ -26,6 +26,8 @@ export function kindLabel(job, partCount) {
 export const canCancel = (job) => isActive(job) && !job.cancel_requested
 export const canTop = (job) => job.status === 'queued'
 export const canRetry = (job) => job.status === 'failed' || job.status === 'cancelled'
+// No retry while the same production has a queued or running job: a second copy would render twice.
+export const canRetryHere = (job, activeIds) => canRetry(job) && !activeIds.includes(job.production_id)
 
 // Each job list is merged by id first, so a job seen twice still counts once.
 export function mergeJobs(...lists) {
@@ -45,10 +47,11 @@ export function latestPartJobs(jobs) {
   return latest
 }
 
+// The server serves a part's video only from the newest DONE job of that part; a newer failed or queued job does not change that.
 export function canPreview(job, jobs) {
   if (job.status !== 'done') return false
   if (job.kind !== 'part') return true
-  return latestPartJobs(jobs).get(`${job.production_id}:${job.part}`)?.id === job.id
+  return latestPartJobs(jobs.filter((j) => j.status === 'done')).get(`${job.production_id}:${job.part}`)?.id === job.id
 }
 
 // One row per part 1..partCount of one production, with its newest part job (null when never rendered).
@@ -66,3 +69,15 @@ export function durationLabel(seconds) {
 
 // Productions that have a queued or running job: their progress is worth polling.
 export const activeProductionIds = (jobs) => [...new Set(jobs.filter(isActive).map((j) => j.production_id))]
+
+export const sortNewest = (jobs) => [...jobs].sort((a, b) => b.id - a.id)
+
+// Reads offset pages until one comes back short, so no row is cut at the page size.
+export async function collectPages(fetchPage, size = 200) {
+  const out = []
+  for (let offset = 0; ; offset += size) {
+    const rows = await fetchPage(offset)
+    out.push(...rows)
+    if (rows.length < size) return out
+  }
+}

@@ -2,29 +2,34 @@
   import { onDestroy, onMount } from 'svelte'
   import { _, locale } from 'svelte-i18n'
   import { hasActiveJob } from '../lib/productions.js'
-  import { activeProductionIds, canCancel, canPreview, canRetry, canTop, durationLabel, groupRenders, kindLabel, mergeJobs } from '../lib/renderQueue.js'
+  import { activeProductionIds, canCancel, canPreview, canRetryHere, canTop, collectPages, durationLabel, groupRenders, kindLabel, mergeJobs, sortNewest } from '../lib/renderQueue.js'
 
   let { onOpenProduction = () => {} } = $props()
 
   const POLL_MS = 3000
+  const PAGE = 200
   const TONE = { queued: '', running: 'badge-info', done: 'badge-success', failed: 'badge-error', cancelled: 'badge-warning' }
   const FILTERS = ['all', 'done', 'failed', 'cancelled']
   const fmt = (s) => (s ? new Date(s).toLocaleString($locale) : '')
 
-  let queued = $state([]) // status=queued, in run order
-  let running = $state([])
-  let recent = $state([]) // newest first, every status
+  let queued = $state([]) // every queued job, in run order
+  let running = $state([]) // every running job
+  let history = $state([]) // newest done, failed and cancelled jobs, newest first
   let prods = $state({}) // production id -> row; detail rows (with parts_done) for active productions
   let historyStatus = $state('all')
   let loading = $state(true)
-  let err = $state('')
+  let loadErr = $state('') // the last load or poll failed
+  let actErr = $state('') // the last button action failed
   let pending = $state({}) // job id -> true while its request is in flight
   let previewId = $state(null)
   let alive = true
+  let loadsInFlight = 0 // the poll skips its tick while a load is still on the way
+  let reqId = 0
+  let applied = 0 // a load answer started before the last action is stale and dropped
   onDestroy(() => { alive = false })
 
-  // Queued jobs come first so they keep their run order; the dedupe drops their repeat in recent.
-  const all = $derived(mergeJobs(queued, running, recent))
+  const all = $derived(mergeJobs(queued, running, history))
+  const activeIds = $derived(activeProductionIds(all))
   const groups = $derived(groupRenders(all, historyStatus))
 
   async function call(path, opts) {
@@ -34,29 +39,38 @@
     return body
   }
 
+  // Queued and running are read in full, page by page; each finished status gives its newest page.
+  const byStatus = (status) => collectPages((offset) => call(`/renders?status=${status}&limit=${PAGE}&offset=${offset}`).then((r) => r.renders), PAGE)
+  const newestPage = (status) => call(`/renders?status=${status}&limit=${PAGE}`).then((r) => r.renders)
+
   async function load() {
+    const id = ++reqId
+    loadsInFlight++
     try {
-      const [q, r, rec, list] = await Promise.all([
-        call('/renders?status=queued&limit=200'),
-        call('/renders?status=running&limit=200'),
-        call('/renders?limit=200'),
-        call('/productions?limit=200')
+      const [q, r, h, list] = await Promise.all([
+        byStatus('queued'),
+        byStatus('running'),
+        Promise.all(['done', 'failed', 'cancelled'].map(newestPage)).then((p) => sortNewest(p.flat())),
+        call(`/productions?limit=${PAGE}`)
       ])
-      const ids = activeProductionIds(mergeJobs(q.renders, r.renders))
-      const details = await Promise.all(ids.map((id) => call(`/productions/${id}`)))
-      if (!alive) return
-      queued = q.renders; running = r.renders; recent = rec.renders
+      const details = await Promise.all(activeProductionIds([...q, ...r]).map((pid) => call(`/productions/${pid}`)))
+      if (!alive || id < applied) return
+      applied = id
+      queued = q; running = r; history = h
       const next = Object.fromEntries(list.productions.map((p) => [p.id, p]))
       for (const d of details) next[d.id] = d
       prods = next
-      err = ''
-    } catch (e) { if (alive) err = e.message } finally { loading = false }
+      loadErr = ''
+    } catch (e) { if (alive && id >= applied) loadErr = e.message } finally {
+      loadsInFlight--
+      loading = false
+    }
   }
 
   // Poll only while a job is queued or running; the effect's cleanup stops it when the page is left.
   $effect(() => {
     if (!hasActiveJob(all)) return
-    const timer = setInterval(load, POLL_MS)
+    const timer = setInterval(() => { if (!loadsInFlight) load() }, POLL_MS)
     return () => clearInterval(timer)
   })
 
@@ -65,8 +79,12 @@
   async function act(job, path) {
     if (pending[job.id]) return
     pending = { ...pending, [job.id]: true }
-    err = ''
-    try { await call(path, { method: 'POST' }); await load() } catch (e) { err = e.message } finally {
+    actErr = ''
+    try {
+      await call(path, { method: 'POST' })
+    } catch (e) { actErr = e.message } finally {
+      applied = ++reqId // every load that started before this action is stale now
+      await load()
       const next = { ...pending }
       delete next[job.id]
       pending = next
@@ -88,7 +106,8 @@
     <div class="text-sm text-secondary">{$_('render_queue.sub')}</div>
   </div>
 </div>
-{#if err}<div class="alert alert-error alert-soft mb-3 py-2 text-sm">{err}</div>{/if}
+{#if loadErr}<div class="alert alert-error alert-soft mb-3 py-2 text-sm">{loadErr}</div>{/if}
+{#if actErr}<div class="alert alert-error alert-soft mb-3 py-2 text-sm">{actErr}</div>{/if}
 
 {#snippet jobRow(j)}
   {@const prod = prods[j.production_id]}
@@ -120,7 +139,7 @@
       <div class="flex flex-wrap gap-1">
         {#if canCancel(j)}<button class="btn btn-xs" disabled={!!pending[j.id]} onclick={() => cancel(j)}>{$_('render_queue.cancel')}</button>{/if}
         {#if canTop(j)}<button class="btn btn-xs" disabled={!!pending[j.id]} onclick={() => act(j, `/renders/${j.id}/top`)}>{$_('render_queue.top')}</button>{/if}
-        {#if canRetry(j)}<button class="btn btn-xs" disabled={!!pending[j.id]} onclick={() => act(j, `/renders/${j.id}/retry`)}>{$_('render_queue.retry')}</button>{/if}
+        {#if canRetryHere(j, activeIds)}<button class="btn btn-xs" disabled={!!pending[j.id]} onclick={() => act(j, `/renders/${j.id}/retry`)}>{$_('render_queue.retry')}</button>{/if}
         {#if canPreview(j, all)}<button class="btn btn-xs" onclick={() => togglePreview(j)}>{previewId === j.id ? $_('render_queue.hide_preview') : $_('render_queue.preview')}</button>{/if}
       </div>
     </td>

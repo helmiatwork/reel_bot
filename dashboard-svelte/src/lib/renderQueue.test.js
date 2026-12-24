@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { activeProductionIds, canCancel, canPreview, canRetry, canTop, durationLabel, groupRenders, kindLabel, latestPartJobs, mergeJobs, partRows } from './renderQueue.js'
+import { activeProductionIds, canCancel, canPreview, canRetry, canRetryHere, canTop, collectPages, durationLabel, groupRenders, kindLabel, latestPartJobs, mergeJobs, partRows, sortNewest } from './renderQueue.js'
 
 // Mirrors render_queue.go: queued jobs come back in run order, every other status newest first.
 
@@ -54,16 +54,17 @@ test('canPreview is true for done full and merge jobs', () => {
   assert.equal(canPreview({ id: 3, status: 'failed', kind: 'full', production_id: 1, part: 0 }, []), false)
 })
 
-test('canPreview for a part is true only for the newest job of that part, because the server 404s older ones', () => {
-  const older = { id: 7, status: 'done', kind: 'part', production_id: 2, part: 3 }
-  const newer = { id: 9, status: 'failed', kind: 'part', production_id: 2, part: 3 }
+test('canPreview for a part is true only for the newest DONE job of that part, so a newer failed or queued job does not hide it', () => {
+  const done = { id: 7, status: 'done', kind: 'part', production_id: 2, part: 3 }
+  const failed = { id: 9, status: 'failed', kind: 'part', production_id: 2, part: 3 }
+  const queued = { id: 12, status: 'queued', kind: 'part', production_id: 2, part: 3 }
   const newestDone = { id: 11, status: 'done', kind: 'part', production_id: 2, part: 3 }
-  assert.equal(canPreview(older, [older, newer]), false)
-  assert.equal(canPreview(newer, [older, newer]), false)
-  assert.equal(canPreview(newestDone, [older, newer, newestDone]), true)
-  assert.equal(canPreview(older, [older, newestDone]), false)
+  assert.equal(canPreview(done, [done, failed]), true)
+  assert.equal(canPreview(failed, [done, failed]), false)
+  assert.equal(canPreview(done, [done, failed, queued]), true)
+  assert.equal(canPreview(done, [done, newestDone]), false)
+  assert.equal(canPreview(newestDone, [done, newestDone, failed]), true)
 })
-
 test('latestPartJobs maps production and part to its newest part job and ignores full and merge jobs', () => {
   const jobs = [
     { id: 4, status: 'failed', kind: 'part', production_id: 1, part: 2 },
@@ -116,4 +117,32 @@ test('activeProductionIds lists each production with a queued or running job onc
   ]
   assert.deepEqual(activeProductionIds(jobs), [4, 6])
   assert.deepEqual(activeProductionIds([]), [])
+})
+
+test('canRetryHere hides retry while the production still has a queued or running job', () => {
+  const failed = { id: 3, production_id: 4, status: 'failed' }
+  assert.equal(canRetryHere(failed, []), true)
+  assert.equal(canRetryHere(failed, [4]), false)
+  assert.equal(canRetryHere(failed, [5]), true)
+  assert.equal(canRetryHere({ id: 2, production_id: 4, status: 'done' }, []), false)
+})
+
+test('sortNewest orders jobs by id, newest first, and leaves the input as it was', () => {
+  const input = [{ id: 2 }, { id: 9 }, { id: 5 }]
+  assert.deepEqual(sortNewest(input).map((j) => j.id), [9, 5, 2])
+  assert.deepEqual(input.map((j) => j.id), [2, 9, 5])
+})
+
+test('collectPages reads offset pages until a short page and keeps every row', async () => {
+  const rows = Array.from({ length: 403 }, (_, i) => ({ id: i + 1 }))
+  const offsets = []
+  const all = await collectPages(async (offset) => { offsets.push(offset); return rows.slice(offset, offset + 200) }, 200)
+  assert.equal(all.length, 403)
+  assert.deepEqual(offsets, [0, 200, 400])
+})
+
+test('collectPages makes one call when the first page is empty', async () => {
+  let calls = 0
+  assert.deepEqual(await collectPages(async () => { calls++; return [] }, 200), [])
+  assert.equal(calls, 1)
 })
