@@ -1,6 +1,7 @@
 <script>
   import { _, locale } from 'svelte-i18n'
-  import { canApprove, canRender, canWatch, hasActiveJob, jobsFor } from '../lib/productions.js'
+  import { canApprove, canRender, canWatch, hasActiveJob, jobsFor, parsePartCount, selectedParts } from '../lib/productions.js'
+  import { canPreview, partRows } from '../lib/renderQueue.js'
 
   let { search = '', focusId = null } = $props()
 
@@ -17,9 +18,13 @@
 
   let detail = $state(null) // ProductionDetail of the open dialog
   let jobs = $state([]) // render jobs of that production, newest first
+  let partInput = $state('') // the part_count field, as typed
+  let picked = $state([]) // part numbers ticked for a render
+  let previewPart = $state(null) // part whose video is open
   let dlg
 
   const active = $derived(hasActiveJob(jobs))
+  const partCountNew = $derived(parsePartCount(partInput))
   const videoSrc = $derived(detail ? `/productions/${detail.id}/video?job=${jobs.find((j) => j.status === 'done')?.id ?? 0}` : '')
 
   async function call(path, opts) {
@@ -63,6 +68,7 @@
     try {
       const v = await fetchProduction(id)
       detail = v.d; jobs = v.jobs
+      partInput = String(v.d.part_count); picked = []; previewPart = null
       dlg.showModal()
     } catch (e) { err = e.message }
   }
@@ -91,17 +97,46 @@
     } finally { busy = false }
   }
 
-  async function render() {
+  // No parts: render every part (or the one full.sh render when part_count is 0).
+  async function render(parts) {
     busy = true; err = ''
     const id = detail.id
     try {
-      await call(`/productions/${id}/render`, { method: 'POST' })
+      await call(`/productions/${id}/render`, parts ? json('POST', { parts }) : { method: 'POST' })
+      picked = []
       await refresh(id)
     } catch (e) { err = e.message } finally { busy = false }
   }
 
+  // Changing part_count drops the approval on the server; the dialog then shows draft again.
+  async function savePartCount() {
+    const n = partCountNew
+    if (n === null) { err = $_('productions.part_count_invalid'); return }
+    busy = true; err = ''
+    const id = detail.id
+    try {
+      await call(`/productions/${id}`, json('PATCH', { part_count: n }))
+      await refresh(id)
+      if (detail?.id === id) partInput = String(detail.part_count)
+      await load()
+    } catch (e) { err = e.message } finally { busy = false }
+  }
+
+  async function cancelAll() {
+    if (!confirm($_('productions.cancel_all_confirm'))) return
+    busy = true; err = ''
+    const id = detail.id
+    try {
+      await call(`/productions/${id}/cancel-renders`, { method: 'POST' })
+      await refresh(id)
+    } catch (e) { err = e.message } finally { busy = false }
+  }
+
+  const togglePick = (part) => { picked = picked.includes(part) ? picked.filter((p) => p !== part) : [...picked, part] }
+  const togglePreview = (part) => { previewPart = previewPart === part ? null : part }
+
   function close() {
-    detail = null; jobs = []; err = ''
+    detail = null; jobs = []; err = ''; picked = []; previewPart = null
   }
 </script>
 
@@ -124,6 +159,7 @@
       <tr>
         <th>{$_('productions.title')}</th>
         <th>{$_('productions.status')}</th>
+        <th>{$_('productions.part_count')}</th>
         <th>{$_('productions.updated')}</th>
       </tr>
     </thead>
@@ -132,10 +168,11 @@
         <tr>
           <td><button class="link link-hover text-left font-semibold" onclick={() => open(it.id)}>{it.title}</button></td>
           <td><span class="badge badge-sm {tone(it.status)}">{$_('productions.st_' + it.status)}</span></td>
+          <td class="text-sm">{it.part_count}</td>
           <td class="text-sm text-secondary">{fmt(it.updated_at)}</td>
         </tr>
       {:else}
-        {#if !loading}<tr><td colspan="3" class="text-secondary">{$_('productions.empty')}</td></tr>{/if}
+        {#if !loading}<tr><td colspan="4" class="text-secondary">{$_('productions.empty')}</td></tr>{/if}
       {/each}
     </tbody>
   </table>
@@ -157,6 +194,35 @@
         <div><div class="text-secondary">{$_('productions.project_dir')}</div><div class="font-mono font-semibold break-all">{detail.project_dir ? `${detail.project_dir}/full.sh` : $_('productions.not_set')}</div></div>
         {#if detail.notes}<div class="md:col-span-3"><div class="text-secondary">{$_('productions.notes')}</div><p class="whitespace-pre-line break-words">{detail.notes}</p></div>{/if}
       </div>
+
+      <div class="mb-4">
+        <div class="mb-1 text-sm font-semibold">{$_('productions.part_count')}</div>
+        <div class="flex flex-wrap items-center gap-2">
+          <input class="input input-sm w-24" type="text" inputmode="numeric" aria-label={$_('productions.part_count')} aria-invalid={partCountNew === null} disabled={busy || active} bind:value={partInput} />
+          <button class="btn btn-sm" disabled={busy || active || partCountNew === null || partCountNew === detail.part_count} onclick={savePartCount}>{$_('productions.save_parts')}</button>
+          {#if detail.part_count > 0}<span class="text-sm text-secondary">{$_('productions.progress', { values: { done: detail.parts_done, total: detail.part_count } })}</span>{/if}
+        </div>
+        <div class="mt-1 text-xs text-secondary">{$_('productions.part_count_hint')} {$_('productions.part_count_reset')}</div>
+        {#if partCountNew === null && partInput !== ''}<div class="mt-1 text-xs text-error">{$_('productions.part_count_invalid')}</div>{/if}
+      </div>
+
+      {#if detail.part_count > 0}
+        <div class="mb-1 text-sm font-semibold">{$_('productions.parts')}</div>
+        <ul class="mb-4 flex flex-col gap-1 text-sm">
+          {#each partRows(detail.id, detail.part_count, jobs) as row (row.part)}
+            <li class="flex flex-wrap items-center gap-2 rounded border border-base-300 p-2">
+              <input type="checkbox" class="checkbox checkbox-sm" aria-label={$_('render_queue.kind_part', { values: { part: row.part } })} checked={picked.includes(row.part)} disabled={busy} onchange={() => togglePick(row.part)} />
+              <span class="font-semibold">{$_('render_queue.kind_part', { values: { part: row.part } })}</span>
+              {#if row.job}<span class="badge badge-sm">{$_('render_queue.st_' + row.job.status)}</span>{:else}<span class="text-secondary">{$_('productions.part_none')}</span>{/if}
+              {#if row.job && canPreview(row.job, jobs)}<button class="btn btn-xs" onclick={() => togglePreview(row.part)}>{previewPart === row.part ? $_('render_queue.hide_preview') : $_('render_queue.preview')}</button>{/if}
+              {#if row.job && previewPart === row.part}
+                <!-- svelte-ignore a11y_media_has_caption: renders have no caption file -->
+                <video class="w-full rounded border border-base-300 bg-black" controls preload="metadata" src={`/renders/${row.job.id}/video`}></video>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      {/if}
 
       {#if canWatch(detail)}
         <!-- svelte-ignore a11y_media_has_caption: no caption file exists for renders; the narration is in the beats table below -->
@@ -215,7 +281,15 @@
           <button class="btn btn-primary btn-sm" disabled={busy} onclick={approve}>{busy ? $_('productions.approving') : $_('productions.approve')}</button>
         {/if}
         {#if canRender(detail, jobs)}
-          <button class="btn btn-sm" disabled={busy} onclick={render}>{$_('productions.render')}</button>
+          {#if detail.part_count > 0}
+            <button class="btn btn-sm" disabled={busy} onclick={() => render()}>{$_('productions.render_all')}</button>
+            <button class="btn btn-sm" disabled={busy || picked.length === 0} onclick={() => render(selectedParts(picked, detail.part_count))}>{$_('productions.render_selected', { values: { n: picked.length } })}</button>
+          {:else}
+            <button class="btn btn-sm" disabled={busy} onclick={() => render()}>{$_('productions.render')}</button>
+          {/if}
+        {/if}
+        {#if active}
+          <button class="btn btn-sm btn-error btn-outline" disabled={busy} onclick={cancelAll}>{$_('productions.cancel_all')}</button>
         {/if}
         <button class="btn btn-sm" onclick={() => dlg.close()}>{$_('learning.cancel')}</button>
       </div>
