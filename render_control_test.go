@@ -248,13 +248,13 @@ func TestRetry(t *testing.T) {
 	setStatus(t, l, id, "failed")
 	out := post(t, l, 200, renderURL(js[1], "retry"))
 	got := jobs(t, l, id)[4:]
-	if labels(got) != "part 2:queued, merge:queued" || got[0].BatchID != got[1].BatchID || got[0].BatchID == js[0].BatchID || out["kind"] != "merge" {
+	if labels(got) != "part 1:queued, part 2:queued, part 3:queued, merge:queued" || got[0].BatchID != got[3].BatchID || got[0].BatchID == js[0].BatchID || out["kind"] != "merge" {
 		t.Fatal(labels(got), out)
 	}
 	post(t, l, 400, renderURL(js[0], "retry")) // something is already queued
 	fail()
 	post(t, l, 200, renderURL(js[3], "retry"))
-	if s := labels(jobs(t, l, id)[6:]); s != "merge:queued" {
+	if s := labels(jobs(t, l, id)[8:]); s != "part 1:queued, part 2:queued, part 3:queued, merge:queued" {
 		t.Fatal(s)
 	}
 	post(t, l, 200, renderURL(jobs(t, l, full)[0], "retry"))

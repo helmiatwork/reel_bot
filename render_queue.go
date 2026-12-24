@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"time"
@@ -85,8 +86,14 @@ func queue(ctx context.Context, tx pgx.Tx, id int64, d draft, parts []int) (Rend
 	if d.parts > 0 {
 		script, kind = "part.sh", "merge"
 	}
-	if _, _, err := projectPath(d.dir, script); err != nil {
+	root, dir, err := projectPath(d.dir, script)
+	if err != nil {
 		return job, err
+	}
+	if d.parts > 0 {
+		if err := ownFolder(ctx, tx, id, root, dir); err != nil {
+			return job, err
+		}
 	}
 	var batch *int64
 	if d.parts > 0 {
@@ -94,8 +101,8 @@ func queue(ctx context.Context, tx pgx.Tx, id int64, d draft, parts []int) (Rend
 		if err := tx.QueryRow(ctx, "SELECT nextval(pg_get_serial_sequence('render_jobs', 'id'))").Scan(&batch); err != nil {
 			return job, err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO render_jobs (production_id, kind, part, batch_id)
-			SELECT $1, 'part', p, $2 FROM unnest($3::int[]) WITH ORDINALITY AS u(p, o) ORDER BY o`, id, batch, parts); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO render_jobs (production_id, kind, part, batch_id, part_count)
+			SELECT $1, 'part', p, $2, $4 FROM unnest($3::int[]) WITH ORDINALITY AS u(p, o) ORDER BY o`, id, batch, parts, d.parts); err != nil {
 			return job, err
 		}
 	}
@@ -106,21 +113,55 @@ func queue(ctx context.Context, tx pgx.Tx, id int64, d draft, parts []int) (Rend
 	return pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[RenderJob])
 }
 
-// ListRenders is newest first; status "queued" lists in the order the jobs will run.
-func (l *Library) ListRenders(ctx context.Context, limit, offset int, status ...string) ([]RenderJob, error) {
-	limit, offset = page(limit, offset)
-	where, order, args := "true", "id DESC", []any{limit, offset}
-	if len(status) > 0 && status[0] != "" {
-		switch status[0] {
-		case "queued":
-			order = "priority DESC, id"
-		case "running", "done", "failed", "cancelled":
-		default:
-			return nil, bad("status must be queued, running, done, failed or cancelled")
-		}
-		where, args = "status = $3", append(args, status[0])
+// ownFolder refuses a folder another production renders parts into: both would write parts/NN.mp4.
+// Folders are compared as files, so a link or another spelling of the name counts.
+func ownFolder(ctx context.Context, tx pgx.Tx, id int64, root, dir string) error {
+	mine, err := os.Stat(dir)
+	if err != nil {
+		return err
 	}
-	return renderJobs(l.pool.Query(ctx, "SELECT "+renderCols+" FROM render_jobs WHERE "+where+" ORDER BY "+order+" LIMIT $1 OFFSET $2", args...))
+	rows, err := tx.Query(ctx, "SELECT id, project_dir FROM productions WHERE id <> $1 AND part_count > 0 AND archived_at IS NULL AND project_dir <> '' ORDER BY id", id)
+	if err != nil {
+		return err
+	}
+	var other int64
+	var name string
+	_, err = pgx.ForEachRow(rows, []any{&other, &name}, func() error {
+		if info, err := os.Stat(filepath.Join(root, name)); err == nil && os.SameFile(mine, info) {
+			return bad("production %d renders parts into the same folder %s: give each its own project_dir, or archive one", other, name)
+		}
+		return nil
+	})
+	return err
+}
+
+// RenderFilter narrows ListRenders; zero values mean all.
+type RenderFilter struct {
+	Status     string
+	Production int64
+}
+
+// ListRenders is newest first; status "queued" lists in the order the jobs will run.
+func (l *Library) ListRenders(ctx context.Context, limit, offset int, filter ...RenderFilter) ([]RenderJob, error) {
+	limit, offset = page(limit, offset)
+	var by RenderFilter
+	if len(filter) > 0 {
+		by = filter[0]
+	}
+	order := "id DESC"
+	switch by.Status {
+	case "queued":
+		order = "priority DESC, id"
+	case "", "running", "done", "failed", "cancelled":
+	default:
+		return nil, bad("status must be queued, running, done, failed or cancelled")
+	}
+	if by.Production < 0 {
+		return nil, bad("invalid production_id")
+	}
+	return renderJobs(l.pool.Query(ctx, "SELECT "+renderCols+` FROM render_jobs
+		WHERE ($3 = '' OR status = $3) AND ($4::bigint = 0 OR production_id = $4) ORDER BY `+order+" LIMIT $1 OFFSET $2",
+		limit, offset, by.Status, by.Production))
 }
 
 var errRenderNotFound = &UserError{Msg: "render job not found", NotFound: true}
@@ -214,7 +255,8 @@ func (l *Library) CancelProductionRenders(ctx context.Context, id int64) ([]Rend
 }
 
 // RetryRender queues a failed or cancelled job again, under the same conditions as EnqueueRender.
-// A part comes with a new merge; the returned job is the last of the new batch.
+// Retrying a part or a merge queues every part that is not ready (for a part job, also its own part)
+// and one merge; the returned job is the last of the new batch.
 func (l *Library) RetryRender(ctx context.Context, id int64) (RenderJob, error) {
 	var out RenderJob
 	production, err := l.productionOf(ctx, id)
@@ -234,8 +276,24 @@ func (l *Library) RetryRender(ctx context.Context, id int64) (RenderJob, error) 
 			return bad("job %d no longer fits the production's part_count (%d); queue a new render", id, d.parts)
 		}
 		var parts []int
-		if kind == "part" {
-			parts = []int{part}
+		if d.parts > 0 {
+			root, dir, err := projectPath(d.dir, "part.sh")
+			if err != nil {
+				return err
+			}
+			folder, err := partsDir(root, dir)
+			if err != nil {
+				return err
+			}
+			_, problems, err := readyParts(ctx, tx, production, d.parts, root, folder)
+			if err != nil {
+				return err
+			}
+			for n := 1; n <= d.parts; n++ {
+				if problems[n] != "" || (kind == "part" && n == part) {
+					parts = append(parts, n)
+				}
+			}
 		}
 		out, err = queue(ctx, tx, production, d, parts)
 		return err

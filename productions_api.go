@@ -97,7 +97,16 @@ func productionRoutes(mux *http.ServeMux, lib *Library) {
 	mux.HandleFunc("GET /renders", func(w http.ResponseWriter, r *http.Request) {
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 		offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
-		v, err := lib.ListRenders(r.Context(), limit, offset, r.URL.Query().Get("status"))
+		filter := RenderFilter{Status: r.URL.Query().Get("status")}
+		if raw := r.URL.Query().Get("production_id"); raw != "" {
+			id, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || id < 1 {
+				fail(w, bad("invalid production_id"))
+				return
+			}
+			filter.Production = id
+		}
+		v, err := lib.ListRenders(r.Context(), limit, offset, filter)
 		reply(w, map[string]any{"renders": v}, err)
 	})
 	for action, fn := range map[string]func(context.Context, int64) (RenderJob, error){
@@ -181,9 +190,10 @@ type enqueueIn struct {
 	Parts []int `json:"parts,omitempty" jsonschema:"only with part_count above 0: the part numbers to render; empty for all"`
 }
 type listRendersIn struct {
-	Status string `json:"status,omitempty" jsonschema:"queued (listed in run order), running, done, failed or cancelled; empty for all, newest first"`
-	Limit  int    `json:"limit,omitempty"`
-	Offset int    `json:"offset,omitempty"`
+	Status       string `json:"status,omitempty" jsonschema:"queued (listed in run order), running, done, failed or cancelled; empty for all, newest first"`
+	ProductionID int64  `json:"production_id,omitempty" jsonschema:"only this production's jobs; 0 for all"`
+	Limit        int    `json:"limit,omitempty"`
+	Offset       int    `json:"offset,omitempty"`
 }
 type listRendersOut struct {
 	Renders []RenderJob `json:"renders"`
@@ -238,7 +248,7 @@ func productionTools(s *mcp.Server, lib *Library) {
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "list_renders", Description: "The render queue: every job with its production, kind (full, part, merge), batch and status (errors end with the script output)."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in listRendersIn) (*mcp.CallToolResult, listRendersOut, error) {
-			v, err := lib.ListRenders(ctx, in.Limit, in.Offset, in.Status)
+			v, err := lib.ListRenders(ctx, in.Limit, in.Offset, RenderFilter{Status: in.Status, Production: in.ProductionID})
 			return nil, listRendersOut{v}, err
 		})
 	for _, t := range []struct {

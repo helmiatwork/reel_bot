@@ -70,7 +70,7 @@ func initProductions(ctx context.Context, l *Library) error {
 }
 
 // migrateRenderQueue adds what rendering in parts needs, to a new or an existing database. It is one
-// transaction, so the new index being there means all of it is, and later starts take no table lock.
+// transaction, so the last added column being there means all of it is, and later starts take no table lock.
 // The advisory lock keeps `serve` and `mcp` starting together from migrating at once.
 func migrateRenderQueue(ctx context.Context, l *Library) error {
 	return pgx.BeginFunc(ctx, l.pool, func(tx pgx.Tx) error {
@@ -78,8 +78,8 @@ func migrateRenderQueue(ctx context.Context, l *Library) error {
 			return err
 		}
 		var done bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = current_schema()
-			AND indexname = 'render_jobs_active' AND indexdef LIKE '%kind%')`).Scan(&done); err != nil || done {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema()
+			AND table_name = 'render_jobs' AND column_name = 'part_count')`).Scan(&done); err != nil || done {
 			return err
 		}
 		// productions before render_jobs: the order every other transaction locks them in
@@ -91,8 +91,12 @@ func migrateRenderQueue(ctx context.Context, l *Library) error {
 				ADD COLUMN IF NOT EXISTS batch_id BIGINT,
 				ADD COLUMN IF NOT EXISTS priority INT NOT NULL DEFAULT 0,
 				ADD COLUMN IF NOT EXISTS cancel_requested BOOLEAN NOT NULL DEFAULT false,
+				ADD COLUMN IF NOT EXISTS part_count INT NOT NULL DEFAULT 0,
 				DROP CONSTRAINT IF EXISTS render_jobs_status_check,
 				ADD CONSTRAINT render_jobs_status_check CHECK (status IN ('queued','running','done','failed','cancelled'))`,
+			// waiting part jobs belong to the current split (no edits while queued); finished ones stay 0: render again
+			`UPDATE render_jobs j SET part_count = p.part_count FROM productions p
+				WHERE p.id = j.production_id AND j.kind = 'part' AND j.status IN ('queued','running')`,
 			"DROP INDEX IF EXISTS render_jobs_active",
 			"CREATE UNIQUE INDEX render_jobs_active ON render_jobs (production_id, kind, part) WHERE status IN ('queued','running')",
 		} {

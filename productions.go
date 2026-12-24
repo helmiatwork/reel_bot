@@ -67,7 +67,7 @@ type ProductionDetail struct {
 	Style *VideoStyle  `json:"style,omitempty"`
 	Voice *VoicePreset `json:"voice,omitempty"`
 	Beats []Beat       `json:"beats"`
-	// PartsDone counts the parts 1..PartCount whose latest render is done.
+	// PartsDone counts the parts 1..PartCount whose latest render that was not cancelled is done.
 	PartsDone int `json:"parts_done"`
 }
 
@@ -385,8 +385,9 @@ func (l *Library) GetProduction(ctx context.Context, id int64) (ProductionDetail
 		return out, errProductionNotFound
 	}
 	out.Production = ps[0]
-	if err := l.pool.QueryRow(ctx, `SELECT count(*) FROM (SELECT DISTINCT ON (part) status FROM render_jobs
-		WHERE production_id = $1 AND kind = 'part' AND part <= $2 ORDER BY part, id DESC) latest WHERE status = 'done'`,
+	if err := l.pool.QueryRow(ctx, `SELECT count(*) FROM (SELECT DISTINCT ON (part) status, part_count FROM render_jobs
+		WHERE production_id = $1 AND kind = 'part' AND part <= $2 AND status <> 'cancelled' ORDER BY part, id DESC) latest
+		WHERE status = 'done' AND part_count = $2`,
 		id, out.PartCount).Scan(&out.PartsDone); err != nil {
 		return out, err
 	}

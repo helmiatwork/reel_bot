@@ -51,44 +51,66 @@ func keepPart(j *claimed, output string) (string, error) {
 	return kept, os.Rename(output, kept)
 }
 
-// prepareMerge checks that every part's latest job is done and its file is there, and returns the work
-// that joins them into target.
-func prepareMerge(ctx context.Context, conn *pgx.Conn, lock *os.File, j *claimed, root, dir, target string) (func(context.Context) (string, error), error) {
-	rows, err := conn.Query(ctx, `SELECT DISTINCT ON (part) part, status FROM render_jobs
-		WHERE production_id = $1 AND kind = 'part' ORDER BY part, id DESC`, j.production)
+// readyParts returns the video of every part, and why a part cannot be joined. It can when the latest
+// of its jobs that was not cancelled is done, was made under the same split and into this folder, and
+// the file is there.
+func readyParts(ctx context.Context, db querier, production int64, parts int, root, folder string) (files []string, problems map[int]string, err error) {
+	rows, err := db.Query(ctx, `SELECT DISTINCT ON (part) part, status, part_count, output_path FROM render_jobs
+		WHERE production_id = $1 AND kind = 'part' AND status <> 'cancelled' ORDER BY part, id DESC`, production)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	latest := map[int]string{}
+	type render struct {
+		status, output string
+		parts          int
+	}
+	latest := map[int]render{}
 	var part int
-	var status string
-	if _, err := pgx.ForEachRow(rows, []any{&part, &status}, func() error { latest[part] = status; return nil }); err != nil {
-		return nil, err
+	var r render
+	if _, err := pgx.ForEachRow(rows, []any{&part, &r.status, &r.parts, &r.output}, func() error { latest[part] = r; return nil }); err != nil {
+		return nil, nil, err
 	}
+	files, problems = make([]string, parts), map[int]string{}
+	for n := 1; n <= parts; n++ {
+		r, path := latest[n], filepath.Join(folder, partFile(n))
+		real, info, err := confined(root, path)
+		switch {
+		case r.status == "":
+			problems[n] = "was never rendered"
+		case r.status != "done":
+			problems[n] = "has no finished render (the latest is " + r.status + ")"
+		case r.parts != parts:
+			problems[n] = fmt.Sprintf("was rendered when the production had %d parts, not %d", r.parts, parts)
+		case r.output != path:
+			problems[n] = "was rendered into another project folder"
+		case err != nil || !info.Mode().IsRegular():
+			problems[n] = "has no video in parts/"
+		}
+		files[n-1] = real
+	}
+	return files, problems, nil
+}
+
+type querier interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}
+
+// prepareMerge checks that every part is ready and returns the work that joins them into target.
+func prepareMerge(ctx context.Context, conn *pgx.Conn, lock *os.File, j *claimed, root, dir, target string) (func(context.Context) (string, error), error) {
 	folder, err := partsDir(root, dir)
 	if err != nil {
 		return nil, err
 	}
-	files := make([]string, j.parts)
-	for i := range files {
-		n := i + 1
-		if latest[n] != "done" {
-			return nil, fmt.Errorf("cannot merge: the latest render of part %d is not done (%s)", n, orNone(latest[n]))
+	files, problems, err := readyParts(ctx, conn, j.production, j.parts, root, folder)
+	if err != nil {
+		return nil, err
+	}
+	for n := 1; n <= j.parts; n++ {
+		if problems[n] != "" {
+			return nil, fmt.Errorf("cannot merge: part %d %s", n, problems[n])
 		}
-		real, info, err := confined(root, filepath.Join(folder, partFile(n)))
-		if err != nil || !info.Mode().IsRegular() {
-			return nil, fmt.Errorf("cannot merge: the video of part %d is missing from parts/", n)
-		}
-		files[i] = real
 	}
 	return func(ctx context.Context) (string, error) { return merge(ctx, lock, root, dir, files, target) }, nil
-}
-
-func orNone(status string) string {
-	if status == "" {
-		return "never rendered"
-	}
-	return status
 }
 
 // merge joins files without re-encoding, which is only right when their streams match.
@@ -131,14 +153,14 @@ func merge(ctx context.Context, lock *os.File, root, dir string, files []string,
 }
 
 var streamFields = [...]string{"video codec", "width", "height", "frame rate", "audio (present or absent)",
-	"audio codec", "sample rate", "channels", "stream layout"}
+	"audio codec", "sample rate", "channels", "stream layout", "video time base", "pixel format", "audio time base"}
 
 // probe returns what must be equal between parts, in the order of streamFields.
 func probe(ctx context.Context, lock *os.File, dir, file string) ([]string, error) {
 	var out bytes.Buffer
 	// -f mov: a part is an mp4, never a playlist that would make ffmpeg read other files
 	if _, err := runCmd(ctx, lock, dir, &out, lookTool("ffprobe"), "-v", "error", "-f", "mov", "-show_entries",
-		"stream=codec_type,codec_name,width,height,r_frame_rate,sample_rate,channels", "-of", "json", file); err != nil {
+		"stream=codec_type,codec_name,width,height,r_frame_rate,sample_rate,channels,time_base,pix_fmt", "-of", "json", file); err != nil {
 		return nil, err
 	}
 	var parsed struct {
@@ -150,6 +172,8 @@ func probe(ctx context.Context, lock *os.File, dir, file string) ([]string, erro
 			Rate       string `json:"r_frame_rate"`
 			SampleRate string `json:"sample_rate"`
 			Channels   int    `json:"channels"`
+			TimeBase   string `json:"time_base"`
+			PixFmt     string `json:"pix_fmt"`
 		} `json:"streams"`
 	}
 	if err := json.Unmarshal(out.Bytes(), &parsed); err != nil {
@@ -165,8 +189,10 @@ func probe(ctx context.Context, lock *os.File, dir, file string) ([]string, erro
 		case s.Type == "video" && !video:
 			video = true
 			f[0], f[1], f[2], f[3] = s.Codec, strconv.Itoa(s.Width), strconv.Itoa(s.Height), s.Rate
+			f[9], f[10] = s.TimeBase, s.PixFmt
 		case s.Type == "audio" && f[4] == "absent":
 			f[4], f[5], f[6], f[7] = "present", s.Codec, s.SampleRate, strconv.Itoa(s.Channels)
+			f[11] = s.TimeBase
 		}
 	}
 	if !video {

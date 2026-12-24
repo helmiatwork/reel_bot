@@ -299,6 +299,7 @@ func endJob(ctx context.Context, tx pgx.Tx, j *claimed, status, msg, output stri
 		return err
 	}
 	if status != "done" {
+		removeOutput(j) // does nothing for a job the worker never claimed (no dir)
 		if err := cancelMerge(ctx, tx, j, status); err != nil {
 			return err
 		}
@@ -309,6 +310,17 @@ func endJob(ctx context.Context, tx pgx.Tx, j *claimed, status, msg, output stri
 		}
 	}
 	return settle(ctx, tx, j.production, j.batch)
+}
+
+// removeOutput deletes render_<id>.mp4 of a job that did not end done (the name only, not a link's target).
+func removeOutput(j *claimed) {
+	root, err := renderRoot()
+	if err != nil || !projectDirRe.MatchString(j.dir) {
+		return
+	}
+	if dir, _, err := confined(root, filepath.Join(root, j.dir)); err == nil {
+		os.Remove(filepath.Join(dir, fmt.Sprintf("render_%d.mp4", j.id)))
+	}
 }
 
 // cancelMerge cancels the queued merge of a part's batch, saying which part ended how.

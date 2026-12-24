@@ -48,7 +48,7 @@ Approval covers the data in the database, not the files in the project folder: w
 
 ### Rendering in parts
 
-A long story is rendered part by part and joined into one video. Set `part_count` (1 to 100; 0, the default, is the single `full.sh` render) on the production, then have it approved. `project_dir` needs an executable `part.sh` instead of `full.sh`. Use one project folder per production: the parts are stored in it.
+A long story is rendered part by part and joined into one video. Set `part_count` (1 to 100; 0, the default, is the single `full.sh` render) on the production, then have it approved. `project_dir` needs an executable `part.sh` instead of `full.sh`. The parts are stored in that folder, so two non-archived productions with parts may not share one (queueing is refused).
 
 `part.sh` is run as `./part.sh <name> <part_number>` in the project folder and must write `<name>.mp4` there, as a regular file (not a link). It gets the same environment, timeout and rules as `full.sh`. On success the server moves the file to `parts/01.mp4` (`parts/100.mp4` for part 100), replacing the old one; a failed or cancelled re-render keeps the old file. A minimal example:
 
@@ -62,14 +62,14 @@ ffmpeg -v error -nostdin \
   -t 5 -c:v libx264 -pix_fmt yuv420p -c:a aac -ac 2 -shortest "$1.mp4"
 ```
 
-`POST /productions/{id}/render` queues all parts, or only those in `{"parts":[3,7]}`, followed by one merge job. The server joins `parts/01.mp4` to `parts/NN.mp4` with ffmpeg without re-encoding (`ffmpeg` and `ffprobe` on `PATH` or `RENDER_PATH`) into `render_<jobid>.mp4`, which becomes the production's video. The merge runs only if the latest render of every part is done and its file exists. Because nothing is re-encoded, **all parts must have the same video codec, width, height and frame rate, and the same audio codec, sample rate and channels (all with audio, or all without)**; otherwise the merge fails and names the part. Parts rendered before an edit are kept: after changing the story, render the changed parts again.
+`POST /productions/{id}/render` queues all parts, or only those in `{"parts":[3,7]}`, followed by one merge job. The server joins `parts/01.mp4` to `parts/NN.mp4` with ffmpeg without re-encoding (`ffmpeg` and `ffprobe` on `PATH` or `RENDER_PATH`) into `render_<jobid>.mp4`, which becomes the production's video. The merge runs only if, for every part, the latest render that was not cancelled is done, was made with the current `part_count` into the current project folder, and its file exists. Cancelling a re-render therefore keeps the earlier good part; a failed one blocks the merge until it is rendered again. After changing `part_count` or `project_dir`, or moving `PRODUCTIONS_DIR`, render all parts again. Because nothing is re-encoded, **all parts must have the same video codec, width, height and frame rate, the same pixel format and time base, and the same audio codec, sample rate and channels (all with audio, or all without)**; otherwise the merge fails and names the part. Parts rendered before an edit are kept: after changing the story, render the changed parts again.
 
 ### The render queue
 
 Jobs run by priority, then in the order queued; a merge always waits for its batch's parts. A failed or cancelled part cancels the merge of its batch, and the other parts still run. While a production has queued or running jobs, it cannot be edited or queued again.
 
 - **Cancel**: `POST /renders/{id}/cancel` (one job) or `POST /productions/{id}/cancel-renders` (all of a production's). A running job is killed with its process group within about a second.
-- **Retry**: `POST /renders/{id}/retry` on a failed or cancelled job: a part is queued with a new merge, a merge alone, a full render as before. The production must still be approved.
+- **Retry**: `POST /renders/{id}/retry` on a failed or cancelled job. A full render is queued again as before. For a part or a merge, every part that is not ready to be joined is queued (for a part job also its own part), followed by one merge; if all are ready, only the merge. The production must still be approved.
 - **Move to top**: `POST /renders/{id}/top` puts the queued jobs of that job's batch first.
 
 The production is `rendering` from the first job of a batch until none is left, then `rendered` if the final video was made, `failed` if a job failed, or `approved` if it was cancelled.
@@ -87,7 +87,7 @@ Requests need a loopback `Host`, cross-site writes are blocked, and JSON bodies 
 - **Actors**: `GET /actors`, `GET /actors/{id}`, `POST /actors`, `PATCH /actors/{id}`, `DELETE /actors/{id}`.
 - **Contents**: `GET /contents?content_type_id=&q=&limit=&offset=` (summaries), `GET /contents/{id}` (all attributes and beats), `POST /contents` (flat JSON: `content_type_id`, `title`, any attribute, optional `beats`), `PATCH /contents/{id}` (only the fields sent; `beats` replaces the list), `DELETE /contents/{id}`. Unknown fields and bad enum values are rejected. `url` and `channel_url` must be http(s).
 - **Copies**: `GET /copies`, `GET /copies/{id}`, `POST /copies` (`content_id` or `url`, optional `title`), `PATCH /copies/{id}` (`status`, `roles` set by role name, `beats` set by position), `DELETE /copies/{id}`.
-- **Productions**: `GET|POST /voice-presets`, `GET|POST /video-styles`, `GET /productions?q=&status=&limit=&offset=`, `POST /productions`, `GET /productions/{id}` (with style, voice, beats), `PATCH /productions/{id}` (`beats` replaces the list), `DELETE /productions/{id}`, `POST /productions/{id}/approve` (body `{"updated_at": "<as shown by GET>"}`; refused if the production changed since), `POST /productions/{id}/render` (optional body `{"parts":[1,2]}`), `POST /productions/{id}/cancel-renders`, `GET /renders?status=&limit=&offset=` (`status=queued` lists in run order), `POST /renders/{id}/cancel|retry|top`, `GET /renders/{id}/video`, `GET /productions/{id}/video`.
+- **Productions**: `GET|POST /voice-presets`, `GET|POST /video-styles`, `GET /productions?q=&status=&limit=&offset=`, `POST /productions`, `GET /productions/{id}` (with style, voice, beats), `PATCH /productions/{id}` (`beats` replaces the list), `DELETE /productions/{id}`, `POST /productions/{id}/approve` (body `{"updated_at": "<as shown by GET>"}`; refused if the production changed since), `POST /productions/{id}/render` (optional body `{"parts":[1,2]}`), `POST /productions/{id}/cancel-renders`, `GET /renders?status=&production_id=&limit=&offset=` (`status=queued` lists in run order; `production_id` gives one production's jobs), `POST /renders/{id}/cancel|retry|top`, `GET /renders/{id}/video`, `GET /productions/{id}/video`.
 
 ## MCP
 
@@ -98,7 +98,7 @@ Register it in Claude Code with `claude mcp add reelbot -- /Users/ichigo/Documen
 - Actors: `add_actor`, `list_actors`, `get_actor`, `update_actor`, `archive_actor`.
 - Contents: `add_content`, `list_contents`, `get_content`, `update_content`, `archive_content`. Call `list_contents` first to check that a video is not already stored.
 - Copies: `add_copy`, `list_copies`, `get_copy`, `update_copy`, `archive_copy`.
-- Productions: `list_voice_presets`, `add_voice_preset`, `list_video_styles`, `add_video_style`, `add_production`, `list_productions`, `get_production`, `update_production` (also `archived`), `enqueue_render` (optional `parts`), `list_renders`, `cancel_render`, `retry_render`, `move_render_top`. There is no approve tool.
+- Productions: `list_voice_presets`, `add_voice_preset`, `list_video_styles`, `add_video_style`, `add_production`, `list_productions`, `get_production`, `update_production` (also `archived`), `enqueue_render` (optional `parts`), `list_renders` (optional `status`, `production_id`), `cancel_render`, `retry_render`, `move_render_top`. There is no approve tool.
 
 ## macOS TCC
 

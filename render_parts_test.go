@@ -15,10 +15,13 @@ import (
 const clip = `size=64x64; [ -f size$2 ] && size=$(cat size$2)
 rate=10; [ -f rate$2 ] && rate=$(cat rate$2)
 hz=44100; [ -f hz$2 ] && hz=$(cat hz$2)
+codec=mpeg4; [ -f codec$2 ] && codec=$(cat codec$2)
+extra=; [ -f ts$2 ] && extra="-video_track_timescale $(cat ts$2)"
+[ -f pix$2 ] && extra="$extra -pix_fmt $(cat pix$2)"
 if [ -f noaudio$2 ]; then
   exec ffmpeg -v error -nostdin -f lavfi -i testsrc=size=$size:rate=$rate -t 0.5 -c:v mpeg4 "$1.mp4"
 fi
-ffmpeg -v error -nostdin -f lavfi -i testsrc=size=$size:rate=$rate -f lavfi -i sine=sample_rate=$hz -t 0.5 -c:v mpeg4 -c:a aac -shortest "$1.mp4"`
+ffmpeg -v error -nostdin -f lavfi -i testsrc=size=$size:rate=$rate -f lavfi -i sine=sample_rate=$hz -t 0.5 -c:v $codec $extra -c:a aac -shortest "$1.mp4"`
 
 func needFFmpeg(t *testing.T) {
 	t.Helper()
@@ -285,8 +288,16 @@ func TestMergeRejectsMismatch(t *testing.T) {
 		"rate":   {"rate2", "25", "frame rate"},
 		"hz":     {"hz2", "22050", "sample rate"},
 		"audio":  {"noaudio2", "", "audio"},
+		// three 1 s parts joined to 11.6 s when only the timescale differed
+		"timescale": {"ts2", "90000", "time base"},
+		"pixels":    {"pix2", "yuvj444p", "pixel format"},
 	} {
 		dir := partProject(t, root, name, clip)
+		if name == "pixels" { // mpeg4 has one pixel format, mjpeg has several
+			os.WriteFile(filepath.Join(dir, "codec1"), []byte("mjpeg"), 0o644)
+			os.WriteFile(filepath.Join(dir, "codec2"), []byte("mjpeg"), 0o644)
+			os.WriteFile(filepath.Join(dir, "pix1"), []byte("yuvj420p"), 0o644)
+		}
 		os.WriteFile(filepath.Join(dir, c.file), []byte(c.value), 0o644)
 		id := approvedParts(t, l, name, 2)
 		enqueue(t, l, id)
