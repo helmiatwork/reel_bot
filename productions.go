@@ -15,70 +15,6 @@ import (
 // A production is a code-made video in pre-production: idea, voice, style and beats. Agents write
 // it, the user approves it over HTTP (never over MCP), then the render worker (render.go) builds it.
 
-func initProductions(ctx context.Context, l *Library) error {
-	for _, s := range []string{
-		`CREATE TABLE IF NOT EXISTS voice_presets (
-			id BIGSERIAL PRIMARY KEY,
-			name TEXT NOT NULL UNIQUE,
-			language TEXT NOT NULL DEFAULT '',
-			gender TEXT NOT NULL DEFAULT '',
-			engine TEXT NOT NULL DEFAULT '',
-			voice_id TEXT NOT NULL DEFAULT '',
-			speed DOUBLE PRECISION NOT NULL DEFAULT 1,
-			notes TEXT NOT NULL DEFAULT '')`,
-		`CREATE TABLE IF NOT EXISTS video_styles (
-			id BIGSERIAL PRIMARY KEY,
-			name TEXT NOT NULL UNIQUE,
-			description TEXT NOT NULL DEFAULT '',
-			aspect TEXT NOT NULL DEFAULT '',
-			seconds INT NOT NULL DEFAULT 0,
-			engine_skill TEXT NOT NULL DEFAULT '',
-			caption_rules TEXT NOT NULL DEFAULT '',
-			default_voice_id BIGINT REFERENCES voice_presets(id))`,
-		`CREATE TABLE IF NOT EXISTS productions (
-			id BIGSERIAL PRIMARY KEY,
-			title TEXT NOT NULL,
-			idea TEXT NOT NULL DEFAULT '',
-			style_id BIGINT REFERENCES video_styles(id),
-			voice_id BIGINT REFERENCES voice_presets(id),
-			status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','review','approved','rendering','rendered','failed')),
-			project_dir TEXT NOT NULL DEFAULT '',
-			output_path TEXT NOT NULL DEFAULT '',
-			notes TEXT NOT NULL DEFAULT '',
-			created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-			updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-			archived_at TIMESTAMPTZ)`,
-		`CREATE TABLE IF NOT EXISTS production_beats (
-			id BIGSERIAL PRIMARY KEY,
-			production_id BIGINT NOT NULL REFERENCES productions(id) ON DELETE CASCADE,
-			position INT NOT NULL,
-			narration TEXT NOT NULL DEFAULT '',
-			visual TEXT NOT NULL DEFAULT '',
-			seconds DOUBLE PRECISION NOT NULL DEFAULT 0,
-			sfx TEXT NOT NULL DEFAULT '')`,
-		`CREATE TABLE IF NOT EXISTS render_jobs (
-			id BIGSERIAL PRIMARY KEY,
-			production_id BIGINT NOT NULL REFERENCES productions(id),
-			status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','running','done','failed')),
-			error TEXT NOT NULL DEFAULT '',
-			output_path TEXT NOT NULL DEFAULT '',
-			created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-			started_at TIMESTAMPTZ,
-			finished_at TIMESTAMPTZ)`,
-		"CREATE UNIQUE INDEX IF NOT EXISTS render_jobs_active ON render_jobs (production_id) WHERE status IN ('queued','running')",
-		"CREATE INDEX IF NOT EXISTS production_beats_production ON production_beats (production_id, position)",
-		`INSERT INTO voice_presets (name, language, gender, engine, voice_id, notes) VALUES
-			('Narrator Male (Ryan)', 'en', 'male', 'voicebox', 'Ryan', ''),
-			('Narrator', 'en', 'female', 'voicebox', 'af_heart', 'kokoro')
-			ON CONFLICT (name) DO NOTHING`,
-	} {
-		if _, err := l.pool.Exec(ctx, s); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 type VoicePreset struct {
 	ID       int64   `json:"id,omitempty"`
 	Name     string  `json:"name"`
@@ -119,6 +55,7 @@ type Production struct {
 	ProjectDir string    `json:"project_dir"`
 	OutputPath string    `json:"output_path"`
 	Notes      string    `json:"notes"`
+	PartCount  int       `json:"part_count" jsonschema:"0: one render with full.sh; otherwise the number of parts"`
 	CreatedAt  time.Time `json:"created_at"`
 	UpdatedAt  time.Time `json:"updated_at"`
 	Archived   bool      `json:"archived"`
@@ -130,6 +67,8 @@ type ProductionDetail struct {
 	Style *VideoStyle  `json:"style,omitempty"`
 	Voice *VoicePreset `json:"voice,omitempty"`
 	Beats []Beat       `json:"beats"`
+	// PartsDone counts the parts 1..PartCount whose latest render that was not cancelled is done.
+	PartsDone int `json:"parts_done"`
 }
 
 // ProductionUpdate is the input of both add and update; nil fields are left alone.
@@ -139,7 +78,8 @@ type ProductionUpdate struct {
 	StyleID    *int64  `json:"style_id,omitempty" jsonschema:"video style id; 0 clears"`
 	VoiceID    *int64  `json:"voice_id,omitempty" jsonschema:"voice preset id; 0 uses the style's default"`
 	Status     *string `json:"status,omitempty" jsonschema:"draft or review only; the user approves in the dashboard"`
-	ProjectDir *string `json:"project_dir,omitempty" jsonschema:"one folder name under PRODUCTIONS_DIR holding full.sh"`
+	ProjectDir *string `json:"project_dir,omitempty" jsonschema:"one folder name under PRODUCTIONS_DIR holding full.sh, or part.sh when part_count is above 0"`
+	PartCount  *int    `json:"part_count,omitempty" jsonschema:"0 renders the video at once; 1 to 100 renders that many parts and joins them"`
 	Notes      *string `json:"notes,omitempty"`
 	Beats      *[]Beat `json:"beats,omitempty" jsonschema:"replaces the whole beat list"`
 	Archived   *bool   `json:"archived,omitempty" jsonschema:"true archives, false restores"`
@@ -148,11 +88,12 @@ type ProductionUpdate struct {
 const (
 	voiceCols = "id, name, language, gender, engine, voice_id, speed, notes"
 	styleCols = "id, name, description, aspect, seconds, engine_skill, caption_rules, default_voice_id"
-	prodCols  = "id, title, idea, style_id, voice_id, status, project_dir, output_path, notes, created_at, updated_at, (archived_at IS NOT NULL)"
+	prodCols  = "id, title, idea, style_id, voice_id, status, project_dir, output_path, notes, part_count, created_at, updated_at, (archived_at IS NOT NULL)"
 
 	maxShort = 300
 	maxLong  = 20000
 	maxBeats = 500
+	maxParts = 100
 )
 
 var projectDirRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
@@ -251,6 +192,7 @@ type draft struct {
 	title, idea, status, dir, notes string
 	style, voice                    int64
 	archived                        bool
+	parts                           int
 }
 
 // apply validates in and overlays it on d. Changing what gets rendered drops an earlier approval.
@@ -285,6 +227,12 @@ func (d *draft) apply(in ProductionUpdate) error {
 	if in.Archived != nil {
 		d.archived = *in.Archived
 	}
+	if in.PartCount != nil {
+		if *in.PartCount < 0 || *in.PartCount > maxParts {
+			return bad("part_count must be between 0 and %d", maxParts)
+		}
+		d.parts = *in.PartCount
+	}
 	if in.Beats != nil {
 		if len(*in.Beats) > maxBeats {
 			return bad("at most %d beats", maxBeats)
@@ -301,7 +249,7 @@ func (d *draft) apply(in ProductionUpdate) error {
 			return bad("status can only be set to draft or review; approval is done by the user, rendering by the worker")
 		}
 		d.status = *in.Status
-	} else if (in.Beats != nil || d.dir != before.dir || d.voice != before.voice || d.style != before.style) &&
+	} else if (in.Beats != nil || d.dir != before.dir || d.voice != before.voice || d.style != before.style || d.parts != before.parts) &&
 		(d.status == "approved" || d.status == "rendered" || d.status == "failed") {
 		d.status = "draft"
 	}
@@ -335,8 +283,8 @@ func (l *Library) AddProduction(ctx context.Context, in ProductionUpdate) (Produ
 	}
 	var id int64
 	err := pgx.BeginFunc(ctx, l.pool, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, `INSERT INTO productions (title, idea, style_id, voice_id, status, project_dir, notes)
-			VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`, d.title, d.idea, nullID(d.style), nullID(d.voice), d.status, d.dir, d.notes).Scan(&id); err != nil {
+		if err := tx.QueryRow(ctx, `INSERT INTO productions (title, idea, style_id, voice_id, status, project_dir, notes, part_count)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`, d.title, d.idea, nullID(d.style), nullID(d.voice), d.status, d.dir, d.notes, d.parts).Scan(&id); err != nil {
 			return dbError(err, "production")
 		}
 		if in.Beats == nil {
@@ -357,8 +305,8 @@ var errProductionNotFound = &UserError{Msg: "production not found", NotFound: tr
 func (l *Library) withLocked(ctx context.Context, id int64, fn func(pgx.Tx, draft) error) error {
 	return pgx.BeginFunc(ctx, l.pool, func(tx pgx.Tx) error {
 		var d draft
-		err := tx.QueryRow(ctx, `SELECT title, idea, status, project_dir, notes, COALESCE(style_id, 0), COALESCE(voice_id, 0), archived_at IS NOT NULL
-			FROM productions WHERE id = $1 FOR UPDATE`, id).Scan(&d.title, &d.idea, &d.status, &d.dir, &d.notes, &d.style, &d.voice, &d.archived)
+		err := tx.QueryRow(ctx, `SELECT title, idea, status, project_dir, notes, COALESCE(style_id, 0), COALESCE(voice_id, 0), archived_at IS NOT NULL, part_count
+			FROM productions WHERE id = $1 FOR UPDATE`, id).Scan(&d.title, &d.idea, &d.status, &d.dir, &d.notes, &d.style, &d.voice, &d.archived, &d.parts)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errProductionNotFound
 		}
@@ -382,8 +330,8 @@ func (l *Library) UpdateProduction(ctx context.Context, id int64, in ProductionU
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE productions SET title=$2, idea=$3, style_id=$4, voice_id=$5, status=$6, project_dir=$7, notes=$8,
-			archived_at = CASE WHEN $9 THEN COALESCE(archived_at, now()) END, updated_at = clock_timestamp() WHERE id=$1`,
-			id, d.title, d.idea, nullID(d.style), nullID(d.voice), d.status, d.dir, d.notes, d.archived); err != nil {
+			archived_at = CASE WHEN $9 THEN COALESCE(archived_at, now()) END, part_count=$10, updated_at = clock_timestamp() WHERE id=$1`,
+			id, d.title, d.idea, nullID(d.style), nullID(d.voice), d.status, d.dir, d.notes, d.archived, d.parts); err != nil {
 			return dbError(err, "production")
 		}
 		if in.Beats == nil {
@@ -437,6 +385,12 @@ func (l *Library) GetProduction(ctx context.Context, id int64) (ProductionDetail
 		return out, errProductionNotFound
 	}
 	out.Production = ps[0]
+	if err := l.pool.QueryRow(ctx, `SELECT count(*) FROM (SELECT DISTINCT ON (part) status, part_count FROM render_jobs
+		WHERE production_id = $1 AND kind = 'part' AND part <= $2 AND status <> 'cancelled' ORDER BY part, id DESC) latest
+		WHERE status = 'done' AND part_count = $2`,
+		id, out.PartCount).Scan(&out.PartsDone); err != nil {
+		return out, err
+	}
 	voice := out.VoiceID
 	if out.StyleID != nil {
 		ss, err := collect[VideoStyle](ctx, l, "SELECT "+styleCols+" FROM video_styles WHERE id = $1", *out.StyleID)

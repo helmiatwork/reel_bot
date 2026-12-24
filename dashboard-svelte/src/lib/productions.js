@@ -16,3 +16,15 @@ export const canRender = (p, jobs) =>
   ['approved', 'rendered', 'failed'].includes(p.status) && !p.archived && !hasActiveJob(jobs)
 
 export const canWatch = (p) => p.status === 'rendered'
+
+// part_count is typed by the user: whole base-10 digits only, 0 to 100 (productions.go maxParts).
+export function parsePartCount(text) {
+  const s = String(text).trim()
+  if (!/^\d{1,3}$/.test(s)) return null
+  const n = Number(s)
+  return n <= 100 ? n : null
+}
+
+// The part numbers a render request may carry: unique, ascending, inside 1..partCount.
+export const selectedParts = (parts, partCount) =>
+  [...new Set(parts)].filter((n) => Number.isInteger(n) && n >= 1 && n <= partCount).sort((a, b) => a - b)

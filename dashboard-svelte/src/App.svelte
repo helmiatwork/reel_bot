@@ -6,14 +6,17 @@
   import Learning from './pages/Learning.svelte'
   import Copies from './pages/Copies.svelte'
   import Productions from './pages/Productions.svelte'
+  import RenderQueue from './pages/RenderQueue.svelte'
   import Actors from './pages/Actors.svelte'
   import Downloads from './pages/Downloads.svelte'
   import Emotions from './pages/Emotions.svelte'
 
-  const PAGES = ['library', 'learning-social', 'learning-competitor', 'content-types', 'copy', 'productions', 'actors', 'downloads', 'emotions']
+  const PAGES = ['library', 'learning-social', 'learning-competitor', 'content-types', 'copy', 'productions', 'render-queue', 'actors', 'downloads', 'emotions']
   const fromHash = () => { const h = location.hash.slice(1); return PAGES.includes(h) ? h : 'library' }
   let current = $state(fromHash())
-  const go = (p) => { current = p; location.hash = p }
+  let productionFocus = $state(null) // production the queue asked to open on the Productions page
+  const go = (p) => { productionFocus = null; current = p; location.hash = p }
+  const openProduction = (id) => { go('productions'); productionFocus = id }
 
   let isDark = $state(false)
   let search = $state('')
@@ -82,6 +85,12 @@
         </a>
       </li>
       <li>
+        <a class:menu-active={current === 'render-queue'} onclick={() => go('render-queue')}>
+          <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h13M3 12h13M3 18h9"/><path d="m17 15 3 3 3-3M20 18V9"/></svg>
+          {$_('nav.render_queue')}
+        </a>
+      </li>
+      <li>
         <a class:menu-active={current === 'actors'} onclick={() => go('actors')}>
           <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>
           {$_('nav.actors')}
@@ -140,7 +149,8 @@
       {:else if current === 'learning-social'}<Learning source="social_media" {search} />
       {:else if current === 'content-types'}<Learning source="content_type" {search} />
       {:else if current === 'copy'}<Copies {search} />
-      {:else if current === 'productions'}<Productions {search} />
+      {:else if current === 'productions'}<Productions {search} focusId={productionFocus} />
+      {:else if current === 'render-queue'}<RenderQueue onOpenProduction={openProduction} />
       {:else if current === 'actors'}<Actors {search} />
       {:else if current === 'downloads'}<Downloads />
       {:else if current === 'emotions'}<Emotions {search} />
